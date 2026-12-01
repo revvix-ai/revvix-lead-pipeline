@@ -71,7 +71,8 @@ def status(row):
 def status_badge(state):
     tone = {
         "Running": "working", "Sending": "working", "Queued": "waiting",
-        "Failed": "error", "Uncertain": "warning", "Cancelled": "neutral",
+        "Failed": "error", "Bounced": "error", "Uncertain": "warning", "Held": "warning",
+        "Deferred": "warning", "Cancelled": "neutral",
         "Done": "success", "Accepted": "success", "Approved": "success", "Contacted": "success",
     }.get(state, "neutral")
     spinner = '<span class="spinner" aria-hidden="true"></span>' if tone == "working" else ""
@@ -187,7 +188,33 @@ def details(lead_id, row, outbox=None):
             f'<section class="panel"><h2>Draft</h2>{generate}'
             f'{form("draft", editor, "Save draft", lead_id, True)}'
             f'{send}<p>{h(row.get("draft_short"))}</p></section>'
-            f'<section class="panel"><h2>Outreach history</h2>{form("track", tracked, "Save outcome", lead_id)}</section></div>')
+            f'<section class="panel"><h2>Outreach history</h2>{form("track", tracked, "Save outcome", lead_id)}</section>'
+            f'{conversation_panel(outbox, lead_id) if outbox else ""}</div>')
+
+
+def conversation_panel(outbox, lead_id):
+    threads = []
+    for original, followups, events in outbox.conversation(lead_id):
+        replies = "".join(
+            f'<article class="evidence"><strong>{h(event["kind"])} · {h(event["sender"])}</strong>'
+            f'<p>{h(event["subject"])}</p><pre class="mail-copy">{h(event["excerpt"])}</pre></article>'
+            for event in events
+        )
+        upcoming = "".join(
+            f'<p>{status_badge(item["state"])} {h(item["due_at"])} UTC · {h(item["detail"])}</p>'
+            for item in followups
+        )
+        form_fields = (field("Send at (UTC)", "due_at", kind="datetime-local")
+                       + area("Follow-up message", "body"))
+        blocked = any(event["kind"] != "Out of office" for event in events)
+        pending = any(item["state"] in {"Queued", "Sending", "Accepted", "Uncertain", "Bounced"} for item in followups)
+        schedule = (form("followup_mail", form_fields, "Schedule follow-up", original["id"],
+                         confirm=f'Schedule an email to {original["recipient"]} in this conversation?')
+                    if not (blocked or pending) else "")
+        threads.append(f'<article><h3>{h(original["subject"])}</h3><p>Sent to {h(original["recipient"])}</p>'
+                       f'<details><summary>View original email</summary><pre class="mail-copy">{h(original["body"])}</pre></details>'
+                       f'{replies or "<p>No matched replies yet.</p>"}{upcoming}{schedule}</article>')
+    return f'<section class="panel"><h2>Email conversations</h2>{"".join(threads) or "<p>Conversations appear after an email is accepted by your mail server.</p>"}</section>'
 
 
 def campaigns(store):
@@ -233,11 +260,25 @@ def mailbox_settings(outbox):
                            "Resume outreach sending" if paused else "Pause outreach sending", secondary=True)
                     + form("disconnect_mail", "", "Disconnect and cancel queued mail", secondary=True,
                            confirm="Disconnect the mailbox and cancel all queued emails?"))
+    imap, fresh, sync_message = outbox.inbox.status(account)
+    inbox_fields = (
+        field("IMAP hostname (TLS · 993)", "imap_host", imap.get("host"))
+        + field("IMAP username", "imap_user", imap.get("username") or account.get("username"))
+        + field("IMAP password or app password", "imap_password", kind="password")
+    )
+    inbox = (
+        '<section class="panel"><h2>Reply sync</h2>'
+        '<p>Connect the inbox that receives replies to your sending address. Your credential stays in memory for this session.</p>'
+        f'{form("configure_inbox", inbox_fields, "Connect and sync inbox")}'
+        f'{form("sync_inbox", "", "Sync inbox now", secondary=True) if imap else ""}'
+        f'{form("disconnect_inbox", "", "Disconnect inbox", secondary=True) if imap else ""}'
+        f'<div data-live="inbox-status"><p>{status_badge("Done" if fresh else "Held")} {h(sync_message)}</p></div></section>'
+    ) if account else ""
     return (f'<section class="panel"><h2>SMTP mailbox</h2><p>{connection}</p>'
             f'<p>Test {"accepted" if tested else "pending"} · Outreach {"paused" if paused else "enabled"}</p>'
             '<p>Use the SMTP settings from your provider. The password is held in memory for this session.</p>'
             f'{form("configure_mail", fields, "Save and unlock mailbox")}{controls}'
-            '<a href="/?view=outreach">View the outbox</a></section>')
+            '<a href="/?view=outreach">View the outbox</a></section>' + inbox)
 
 
 def settings_page(store, outbox=None):
@@ -255,22 +296,44 @@ def settings_page(store, outbox=None):
 
 def outbox_panel(outbox):
     messages = []
+    _, fresh, sync_message = outbox.inbox.status(outbox.account())
     for item in outbox.history():
-        cancel = form("cancel_mail", "", "Cancel", item["id"], True) if item["state"] == "Queued" else ""
+        cancel = form("cancel_mail", "", "Cancel", item["id"], True) if item["state"] in {"Queued", "Deferred"} else ""
+        state = "Held" if item["kind"] == "Follow-up" and item["state"] == "Queued" and not fresh else item["state"]
+        due = f'<br><small>Due {h(item["due_at"])} UTC</small>' if item["due_at"] else ""
         messages.append(
             f'<tr><td>{h(item["kind"])}</td><td>{h(item["recipient"])}</td><td>{h(item["subject"])}</td>'
-            f'<td>{status_badge(item["state"])}<br>{h(item["detail"])}'
+            f'<td>{status_badge(state)}{due}<br>{h(item["detail"])}'
             f'<br><small>{h(item["message_id"])}</small></td><td>{cancel}</td></tr>'
         )
     content = (f'<table><thead><tr><th>Type</th><th>To</th><th>Subject</th><th>Delivery</th><th>Action</th></tr>'
                f'</thead><tbody>{"".join(messages)}</tbody></table>') if messages else '<p>No messages queued yet.</p>'
+    replies = "".join(
+        f'<li><a href="/?view=outreach&amp;id={item["lead_id"]}">{h(item["subject"] or item["recipient"])}</a> '
+        f'· {h(item["kind"])} · {h(item["sender"])}</li>' for item in outbox.recent_replies()
+    )
     return ('<section class="panel" data-live="outbox"><h2>Outbox</h2>'
             '<p><a href="/?view=settings">Mailbox settings</a></p>'
-            f'{content}</section>')
+            f'<p>{h(sync_message)}</p>'
+            f'{content}<h2>Recent inbox activity</h2>'
+            f'{f"<ul>{replies}</ul>" if replies else "<p>No matched inbox activity yet.</p>"}</section>')
 
 
 def mutate_mail(outbox, data):
     action = data["action"]
+    if action == "configure_inbox":
+        outbox.inbox.configure(outbox.account(), data.get("imap_host", ""),
+                               data.get("imap_user", ""), data.get("imap_password", ""))
+        return "settings", "Inbox connection saved. Sync requested."
+    if action == "sync_inbox":
+        outbox.inbox.requested.set()
+        return "settings", "Inbox sync requested."
+    if action == "disconnect_inbox":
+        outbox.inbox.disconnect()
+        return "settings", "Inbox disconnected. Scheduled follow-ups are held."
+    if action == "followup_mail":
+        outbox.schedule(int(data["id"]), data.get("due_at", ""), data.get("body", ""))
+        return "outreach", "Follow-up scheduled."
     if action == "configure_mail":
         outbox.configure(data)
         return "settings", "Mailbox unlocked for this session."
@@ -516,7 +579,8 @@ class Handler(BaseHTTPRequestHandler):
             if not secrets.compare_digest(data.get("token", ""), TOKEN):
                 return self.send_error(403)
             if data.get("action") in {"configure_mail", "disconnect_mail", "pause_mail", "resume_mail",
-                                      "cancel_mail", "test_mail", "send_mail"}:
+                                      "cancel_mail", "test_mail", "send_mail", "configure_inbox",
+                                      "disconnect_inbox", "sync_inbox", "followup_mail"}:
                 target, notice = mutate_mail(self.server.outbox, data)
             else:
                 target, notice = mutate(self.store, data)
@@ -562,6 +626,16 @@ def main():
                     stop.wait(1)
 
         threading.Thread(target=mail_worker, daemon=True).start()
+
+        def inbox_worker():
+            from workspace_inbox import SYNC_INTERVAL
+
+            while not stop.is_set():
+                outbox.inbox.requested.clear()
+                outbox.inbox.sync(outbox.account())
+                outbox.inbox.requested.wait(SYNC_INTERVAL)
+
+        threading.Thread(target=inbox_worker, daemon=True).start()
         print(f"Revvix workspace: http://127.0.0.1:{PORT}", flush=True)
         try:
             server.serve_forever()

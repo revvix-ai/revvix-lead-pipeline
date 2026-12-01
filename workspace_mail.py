@@ -5,12 +5,17 @@ import re
 import smtplib
 import ssl
 from contextlib import suppress
-from datetime import date
+from datetime import date, datetime, timezone
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from threading import Lock
 
 from workspace_store import yes
+from workspace_inbox import Inbox
+
+
+class HoldFollowup(Exception):
+    pass
 
 
 def email_address(value):
@@ -22,6 +27,7 @@ class Outbox:
         self.store = store
         self.lock = Lock()
         self.password = ""
+        self.inbox = Inbox(store)
 
     def setup(self):
         with self.store.connection() as db:
@@ -35,8 +41,15 @@ class Outbox:
                 );
                 CREATE INDEX IF NOT EXISTS outbound_recipient ON outbound(recipient,state);
             """)
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(outbound)")}
+            if "parent_id" not in columns:
+                db.execute("ALTER TABLE outbound ADD COLUMN parent_id INTEGER")
+            if "due_at" not in columns:
+                db.execute("ALTER TABLE outbound ADD COLUMN due_at TEXT")
+            db.execute("CREATE INDEX IF NOT EXISTS outbound_parent ON outbound(parent_id,state)")
             db.execute("UPDATE outbound SET state='Uncertain', detail=? WHERE state='Sending'",
                        ("Interrupted during delivery. Check with your provider before contacting this recipient again.",))
+        self.inbox.setup()
 
     def account(self, db=None):
         if db is None:
@@ -65,8 +78,9 @@ class Outbox:
     def disconnect(self):
         with self.lock, self.store.connection() as db:
             db.execute("DELETE FROM setting WHERE name='smtp_account'")
-            db.execute("UPDATE outbound SET state='Cancelled', detail='Mailbox disconnected' WHERE state='Queued'")
+            db.execute("UPDATE outbound SET state='Cancelled', detail='Mailbox disconnected' WHERE state IN ('Queued','Deferred')")
             self.password = ""
+        self.inbox.disconnect()
 
     def ready(self):
         with self.lock:
@@ -132,11 +146,75 @@ class Outbox:
 
     def history(self):
         with self.store.connection() as db:
-            return db.execute("SELECT * FROM outbound ORDER BY id DESC LIMIT 100").fetchall()
+            return db.execute("""SELECT * FROM outbound ORDER BY
+                              CASE WHEN kind='Follow-up' AND state IN ('Queued','Deferred') THEN 0 ELSE 1 END,
+                              CASE WHEN kind='Follow-up' AND state IN ('Queued','Deferred') THEN due_at END,
+                              id DESC LIMIT 100""").fetchall()
+
+    def recent_replies(self):
+        with self.store.connection() as db:
+            return db.execute("""SELECT event.*, original.lead_id, original.recipient
+                              FROM inbox_event AS event JOIN outbound AS original ON original.id=event.original_id
+                              ORDER BY event.id DESC LIMIT 20""").fetchall()
+
+    def conversation(self, lead_id):
+        with self.store.connection() as db:
+            originals = db.execute("""SELECT * FROM outbound WHERE lead_id=? AND kind='Outreach'
+                                     AND state='Accepted' ORDER BY id DESC""", (lead_id,)).fetchall()
+            return [(original,
+                     db.execute("SELECT * FROM outbound WHERE parent_id=? ORDER BY id DESC", (original["id"],)).fetchall(),
+                     db.execute("SELECT * FROM inbox_event WHERE original_id=? ORDER BY id DESC", (original["id"],)).fetchall())
+                    for original in originals]
+
+    def check_followup(self, db, original, due_at=None):
+        row = self.store.read(original["lead_id"], db)
+        if yes(row.get("replied")) or yes(row.get("opted_out")):
+            raise ValueError("A reply or opt-out has stopped follow-ups for this lead.")
+        for record in db.execute("SELECT data FROM lead"):
+            related = json.loads(record[0])
+            if (yes(related.get("opted_out")) and original["recipient"].casefold() in
+                    {related.get(key, "").strip().casefold() for key in ("email", "draft_recipient")}):
+                raise ValueError("The recipient has opted out.")
+        events = db.execute("SELECT kind,received_at FROM inbox_event WHERE original_id=?", (original["id"],)).fetchall()
+        if any(event["kind"] != "Out of office" for event in events):
+            raise ValueError("An inbox response has stopped follow-ups for this conversation.")
+        if due_at and any(event["received_at"] >= due_at for event in events):
+            raise ValueError("An out-of-office response requires a new follow-up time.")
+
+    def schedule(self, original_id, time, body):
+        try:
+            due = datetime.strptime(time, "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
+        except ValueError as error:
+            raise ValueError("Choose a follow-up date and time in UTC.") from error
+        if due <= datetime.now(timezone.utc) or not body.strip():
+            raise ValueError("Choose a future time and enter the follow-up message.")
+        with self.lock, self.store.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            original = db.execute("SELECT * FROM outbound WHERE id=? AND kind='Outreach' AND state='Accepted'",
+                                  (original_id,)).fetchone()
+            account = self.account(db)
+            if not original or json.loads(original["account"]) != account:
+                raise ValueError("Follow-ups require an accepted original email from the current mailbox.")
+            if self.inbox.config(db).get("account") != account:
+                raise ValueError("Connect the matching inbox in Settings before scheduling.")
+            self.check_followup(db, original)
+            if db.execute("""SELECT 1 FROM outbound WHERE parent_id=?
+                          AND state IN ('Queued','Sending','Accepted','Uncertain','Bounced')""", (original_id,)).fetchone():
+                raise ValueError("This conversation already has an active, sent, or uncertain follow-up.")
+            db.execute("UPDATE outbound SET state='Cancelled',detail='Replaced by a new time' WHERE parent_id=? AND state='Deferred'",
+                       (original_id,))
+            subject = original["subject"]
+            if not subject.lower().startswith("re:"):
+                subject = "Re: " + subject
+            identifier = make_msgid(domain=account["sender"].split("@", 1)[1])
+            db.execute("""INSERT INTO outbound(lead_id,kind,account,recipient,subject,body,message_id,parent_id,due_at)
+                          VALUES(?, 'Follow-up', ?,?,?,?,?,?,?)""",
+                       (original["lead_id"], original["account"], original["recipient"], subject, body.strip(),
+                        identifier, original_id, due.strftime("%Y-%m-%d %H:%M:%S")))
 
     def cancel(self, message_id):
         with self.store.connection() as db:
-            db.execute("UPDATE outbound SET state='Cancelled', detail='Cancelled in the workspace' WHERE id=? AND state='Queued'",
+            db.execute("UPDATE outbound SET state='Cancelled', detail='Cancelled in the workspace' WHERE id=? AND state IN ('Queued','Deferred')",
                        (message_id,))
 
     def run_once(self):
@@ -146,21 +224,31 @@ class Outbox:
             password = self.password
             if not account or not password:
                 return False
-            job = db.execute("""SELECT * FROM outbound WHERE state='Queued' AND (kind='Test' OR ?=0)
-                             ORDER BY id LIMIT 1""", (self.paused(db),)).fetchone()
+            job = db.execute("""SELECT * FROM outbound WHERE state='Queued'
+                             AND (kind='Test' OR ?=0)
+                             AND (kind!='Follow-up' OR (?=1 AND due_at<=CURRENT_TIMESTAMP))
+                             ORDER BY id LIMIT 1""", (self.paused(db), self.inbox.fresh(account, db))).fetchone()
             if not job:
                 return False
+            parent = None
             try:
                 if json.loads(job["account"]) != account:
                     raise ValueError("Mailbox settings changed. Review and queue a new send.")
                 if job["kind"] == "Outreach":
                     self.check_lead(db, job["lead_id"], {key: job[key] for key in ("recipient", "subject", "body")})
+                elif job["kind"] == "Follow-up":
+                    parent = db.execute("SELECT * FROM outbound WHERE id=?", (job["parent_id"],)).fetchone()
+                    if not parent or parent["state"] != "Accepted":
+                        raise ValueError("The original email is unavailable.")
+                    self.check_followup(db, parent, job["due_at"])
             except ValueError as error:
                 db.execute("UPDATE outbound SET state='Cancelled',detail=? WHERE id=?", (str(error), job["id"]))
                 return True
             db.execute("UPDATE outbound SET state='Sending' WHERE id=?", (job["id"],))
 
         def before_submit():
+            if parent and not self.inbox.sync(account):
+                raise HoldFollowup("Follow-up held until the inbox catches up.")
             with self.lock, self.store.connection() as db:
                 if self.account(db) != account or self.password != password:
                     raise ValueError("Mailbox settings changed during connection.")
@@ -168,11 +256,19 @@ class Outbox:
                     if self.paused(db):
                         raise ValueError("Outreach was paused before submission.")
                     self.check_lead(db, job["lead_id"], {key: job[key] for key in ("recipient", "subject", "body")})
+                elif parent:
+                    if self.paused(db) or not self.inbox.fresh(account, db):
+                        raise HoldFollowup("Follow-up held while sending is paused or the inbox is stale.")
+                    if db.execute("SELECT state FROM outbound WHERE id=?", (job["id"],)).fetchone()[0] != "Sending":
+                        raise ValueError("An inbox response stopped or deferred this follow-up.")
+                    self.check_followup(db, parent, job["due_at"])
 
-        state, detail = deliver(account, password, job, before_submit)
+        parent_message = parent["message_id"] if parent else ""
+        state, detail = deliver(account, password, job, before_submit, parent_message)
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("UPDATE outbound SET state=?,detail=? WHERE id=?", (state, detail, job["id"]))
+            db.execute("UPDATE outbound SET state=?,detail=? WHERE id=? AND (state='Sending' OR ?='Accepted')",
+                       (state, detail, job["id"], state))
             if state == "Accepted" and job["lead_id"] is not None:
                 row = self.store.read(job["lead_id"], db)
                 if not row.get("contacted_on"):
@@ -181,7 +277,7 @@ class Outbox:
         return True
 
 
-def deliver(account, password, job, before_submit):
+def deliver(account, password, job, before_submit, parent_message=""):
     """Commit 'Sending' before calling this function. Never retry ambiguous SMTP outcomes."""
     smtp = None
     submitting = False
@@ -191,6 +287,9 @@ def deliver(account, password, job, before_submit):
         message["To"] = job["recipient"]
         message["Subject"] = job["subject"]
         message["Message-ID"] = job["message_id"]
+        if parent_message:
+            message["In-Reply-To"] = parent_message
+            message["References"] = parent_message
         message["Date"] = formatdate()
         message.set_content(job["body"])
         context = ssl.create_default_context()
@@ -202,12 +301,18 @@ def deliver(account, password, job, before_submit):
         smtp.login(account["username"], password)
         try:
             before_submit()
+        except HoldFollowup as error:
+            return "Queued", str(error)
         except ValueError as error:
             return "Cancelled", str(error)
         submitting = True
         smtp.send_message(message)
         return "Accepted", "Accepted by the SMTP server."
-    except (smtplib.SMTPResponseException, smtplib.SMTPRecipientsRefused):
+    except smtplib.SMTPRecipientsRefused as error:
+        if parent_message and any(500 <= code < 600 for code, _ in error.recipients.values()):
+            return "Bounced", "The mail server permanently refused this recipient."
+        return "Failed", "The SMTP server rejected the recipient."
+    except smtplib.SMTPResponseException:
         return "Failed", "The SMTP server rejected the connection, credentials, or message."
     except (OSError, smtplib.SMTPException, ValueError):
         if submitting:
