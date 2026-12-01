@@ -47,9 +47,10 @@ def select(label, name, options, current=""):
     return f'<label>{h(label)}<select name="{name}">{items}</select></label>'
 
 
-def form(action, fields, label, lead_id="", secondary=False):
+def form(action, fields, label, lead_id="", secondary=False, confirm=""):
     style = ' class="secondary"' if secondary else ""
-    return (f'<form method="post"><input type="hidden" name="token" value="{TOKEN}">'
+    confirmation = f' data-confirm="{h(confirm)}"' if confirm else ""
+    return (f'<form method="post"{confirmation}><input type="hidden" name="token" value="{TOKEN}">'
             f'<input type="hidden" name="action" value="{action}">'
             f'<input type="hidden" name="id" value="{lead_id}">{fields}'
             f'<button{style}>{h(label)}</button></form>')
@@ -65,6 +66,16 @@ def status(row):
     if row.get("draft_body"):
         return "Draft"
     return row.get("research_status") or ("Pilot" if row.get("pilot") else "Unreviewed")
+
+
+def status_badge(state):
+    tone = {
+        "Running": "working", "Sending": "working", "Queued": "waiting",
+        "Failed": "error", "Uncertain": "warning", "Cancelled": "neutral",
+        "Done": "success", "Accepted": "success", "Approved": "success", "Contacted": "success",
+    }.get(state, "neutral")
+    spinner = '<span class="spinner" aria-hidden="true"></span>' if tone == "working" else ""
+    return f'<span class="badge badge-{tone}" data-state="{h(state)}">{spinner}{h(state)}</span>'
 
 
 def eligible(row, mode):
@@ -93,17 +104,17 @@ def list_page(section, rows, query, selected=None):
     items = []
     for lead_id, row in rows[start:start + 30]:
         state = status(row)
-        active = ' class="active"' if selected == lead_id else ""
+        active = ' class="active" aria-current="true"' if selected == lead_id else ""
         location = ", ".join(filter(None, (row.get("city"), row.get("state"))))
         items.append(f'<a{active} href="{base}&amp;page={page}&amp;id={lead_id}">'
                      f'<strong>{h(row["name"])}</strong><small>{h(row.get("icp"))} · {h(location)}</small>'
-                     f'<span class="badge">{h(state)}</span></a>')
+                     f'{status_badge(state)}</a>')
     pages = (f'<a href="{base}&amp;page={page - 1}">Previous</a>' if page > 1 else "")
     if start + 30 < len(rows):
         pages += f'<a href="{base}&amp;page={page + 1}">Next</a>'
-    return (f'<section class="queue"><h2>{len(rows):,} organizations</h2>{filters}'
-            f'<div class="queue-items">{"".join(items) or "<p>No organizations match these filters.</p>"}</div>'
-            f'<div class="pager">{pages}</div></section>')
+    return (f'<section class="queue"><h2 data-live="organization-count">{len(rows):,} organizations</h2>{filters}'
+            f'<div data-live="organizations"><div class="queue-items">{"".join(items) or "<p>No organizations match these filters.</p>"}</div>'
+            f'<div class="pager">{pages}</div></div></section>')
 
 
 def details(lead_id, row, outbox=None):
@@ -142,7 +153,8 @@ def details(lead_id, row, outbox=None):
         f'<ul>{routes}</ul><ul>{errors}</ul></section>'
     )
     draft_fields = (
-        select("Opportunity", "opportunity", OPPORTUNITIES.items(), row.get("opportunity") or 1)
+        select("Opportunity", "opportunity", [("none", "None"), *OPPORTUNITIES.items()],
+               row.get("opportunity") or "none")
         + area("Verified observation (optional)", "observation", row.get("observation"))
     )
     editor = (field("Draft recipient", "recipient", row.get("draft_recipient") or row.get("email"), "email")
@@ -160,16 +172,19 @@ def details(lead_id, row, outbox=None):
             f'<p>From <strong>{h(account["sender"])}</strong> to <strong>{h(approved["recipient"])}</strong></p>'
             f'<p>Approved subject · {h(approved["subject"])}</p>'
         )
-        send = form("send_mail", send_fields, "Queue approved email", lead_id)
+        send = form("send_mail", send_fields, "Queue approved email", lead_id,
+                    confirm=f'Queue the approved email to {approved["recipient"]}?')
     tracked = (select("Channel", "channel", [(v, v.title()) for v in ("email", "phone", "form")], row.get("channel"))
                + field("Contacted on", "contacted_on", row.get("contacted_on"))
                + area("Notes", "notes", row.get("notes")))
     for key in ("reached", "replied", "interested", "opted_out"):
         checked = "checked" if yes(row.get(key)) else ""
         tracked += f'<label class="check"><input type="checkbox" name="{key}" value="yes" {checked}> {h(key.replace("_", " ").title())}</label>'
-    return (f'<div class="detail"><header><span class="badge">{h(status(row))}</span><h2>{h(row["name"])}</h2>'
+    generate = form("generate", draft_fields, "Generate draft", lead_id,
+                    confirm="Replace the current saved draft?" if row.get("draft_body") else "")
+    return (f'<div class="detail" data-live="organization"><header>{status_badge(status(row))}<h2>{h(row["name"])}</h2>'
             f'<p>{h(row.get("icp"))} · {h(row.get("city"))}</p></header>{research}'
-            f'<section class="panel"><h2>Draft</h2>{form("generate", draft_fields, "Generate draft", lead_id)}'
+            f'<section class="panel"><h2>Draft</h2>{generate}'
             f'{form("draft", editor, "Save draft", lead_id, True)}'
             f'{send}<p>{h(row.get("draft_short"))}</p></section>'
             f'<section class="panel"><h2>Outreach history</h2>{form("track", tracked, "Save outcome", lead_id)}</section></div>')
@@ -184,16 +199,16 @@ def campaigns(store):
                                                   ("verified", "Find contacts and evidence on confirmed sites")])
              + field("Batch size (1–25)", "limit", "25", "number"))
     items = "".join(
-        f'<tr><td>{job["batch"]}</td><td>{h(job["kind"])}</td><td>{h(job["state"])}</td>'
+        f'<tr><td>{job["batch"]}</td><td>{h(job["kind"])}</td><td>{status_badge(job["state"])}</td>'
         f'<td>{h(job["detail"])}</td><td>'
         f'{form("retry", "", "Retry", job["id"], True) if job["state"] == "Failed" else ""}</td></tr>'
         for job in store.jobs()
     )
     return (f'<div class="cards"><section class="panel"><h2>Collect organizations</h2>{form("collect", registry, "Search NPI Registry")}</section>'
             f'<section class="panel"><h2>Research a batch</h2>{form("batch", batch, "Queue research")}</section></div>'
-            f'<section class="panel"><h2>Background jobs</h2><a href="/?view=campaigns">Refresh progress</a>'
+            f'<section class="panel" data-live="jobs"><h2>Background jobs</h2>'
             f'<table><thead><tr><th>Batch</th><th>Work</th><th>Status</th><th>Result</th><th></th></tr></thead>'
-            f'<tbody>{items}</tbody></table></section>')
+            f'<tbody>{items or "<tr><td colspan=5>No jobs yet. Queue a registry search or research batch above.</td></tr>"}</tbody></table></section>')
 
 
 def mailbox_settings(outbox):
@@ -216,7 +231,8 @@ def mailbox_settings(outbox):
         controls = (form("test_mail", "", "Send test to my address", secondary=True)
                     + form("resume_mail" if paused else "pause_mail", "",
                            "Resume outreach sending" if paused else "Pause outreach sending", secondary=True)
-                    + form("disconnect_mail", "", "Disconnect and cancel queued mail", secondary=True))
+                    + form("disconnect_mail", "", "Disconnect and cancel queued mail", secondary=True,
+                           confirm="Disconnect the mailbox and cancel all queued emails?"))
     return (f'<section class="panel"><h2>SMTP mailbox</h2><p>{connection}</p>'
             f'<p>Test {"accepted" if tested else "pending"} · Outreach {"paused" if paused else "enabled"}</p>'
             '<p>Use the SMTP settings from your provider. The password is held in memory for this session.</p>'
@@ -226,8 +242,7 @@ def mailbox_settings(outbox):
 
 def settings_page(store, outbox=None):
     settings = store.settings()
-    identity = (field("Sender name", "sender", settings.get("sender"))
-                + field("Postal address", "address", settings.get("address")))
+    identity = field("Sender name", "sender", settings.get("sender") or "Nouman K.")
     import_fields = (select("File type", "type", [("leads", "Master leads"), ("pilot", "Pilot / outreach tracker")])
                      + area("Paste CSV, including the header row", "csv", rows=7))
     return (f'<div class="cards"><section class="panel"><h2>Sender identity</h2>{form("settings", identity, "Save settings")}'
@@ -244,13 +259,13 @@ def outbox_panel(outbox):
         cancel = form("cancel_mail", "", "Cancel", item["id"], True) if item["state"] == "Queued" else ""
         messages.append(
             f'<tr><td>{h(item["kind"])}</td><td>{h(item["recipient"])}</td><td>{h(item["subject"])}</td>'
-            f'<td><strong>{h(item["state"])}</strong><br>{h(item["detail"])}'
+            f'<td>{status_badge(item["state"])}<br>{h(item["detail"])}'
             f'<br><small>{h(item["message_id"])}</small></td><td>{cancel}</td></tr>'
         )
     content = (f'<table><thead><tr><th>Type</th><th>To</th><th>Subject</th><th>Delivery</th><th>Action</th></tr>'
                f'</thead><tbody>{"".join(messages)}</tbody></table>') if messages else '<p>No messages queued yet.</p>'
-    return ('<section class="panel"><h2>Outbox</h2>'
-            '<p><a href="/?view=outreach">Refresh delivery status</a> · <a href="/?view=settings">Mailbox settings</a></p>'
+    return ('<section class="panel" data-live="outbox"><h2>Outbox</h2>'
+            '<p><a href="/?view=settings">Mailbox settings</a></p>'
             f'{content}</section>')
 
 
@@ -299,15 +314,25 @@ def analytics(rows):
             f'<tbody>{breakdown}</tbody></table></section>')
 
 
-def render(section, body, notice):
+def render(section, body, notice, error=False):
     nav = "".join(f'<a href="/?view={key}" {"aria-current=page" if key == section else ""}>{title}</a>'
                   for key, title in NAV.items())
-    flash = f'<p class="notice" role="status">{h(notice)}</p>' if notice else ""
+    tone = "notice-error" if error else ""
+    role = "alert" if error else "status"
+    flash = (f'<p class="notice {tone}" role="{role}" data-feedback>{h(notice)}</p>' if notice else "")
     return (f'<!doctype html><html lang="en"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
             f'<title>{NAV[section]} · Revvix</title><link rel="stylesheet" href="/workspace.css">'
-            '<body><aside class="sidebar"><a class="brand" href="/">Revvix<span>Outreach workspace</span></a>'
-            f'<nav aria-label="Workspace">{nav}</nav></aside><main><h1>{NAV[section]}</h1>{flash}{body}</main></body></html>')
+            '<script src="/workspace.js" defer></script><body>'
+            '<a class="skip-link" href="#main">Skip to content</a>'
+            '<aside class="sidebar"><a class="brand" href="/">Revvix<span>Outreach workspace</span></a>'
+            f'<nav aria-label="Workspace">{nav}</nav></aside><main id="main" tabindex="-1">'
+            f'<h1>{NAV[section]}</h1>{flash}<div id="interaction-feedback"></div>'
+            '<div class="live-toolbar" hidden><span id="refresh-state"></span>'
+            '<button class="secondary" type="button" id="refresh-now">Refresh now</button>'
+            '<button class="secondary" type="button" id="refresh-toggle" aria-pressed="false">Pause auto-refresh</button></div>'
+            '<p class="sr-only" id="live-announcement" role="status"></p>'
+            f'{body}</main></body></html>')
 
 
 def mutate(store, data):
@@ -339,7 +364,7 @@ def mutate(store, data):
                 db.execute("UPDATE job SET state='Queued', detail='' WHERE id=? AND state='Failed'", (lead_id,))
         return "campaigns", "Job queued."
     if action == "settings":
-        store.save_settings({key: data.get(key, "") for key in ("sender", "address")})
+        store.save_settings({"sender": data.get("sender", "").strip() or "Nouman K."})
         return "settings", "Sender settings saved."
     if action == "import":
         added, matched = store.import_text(data.get("csv", ""), data.get("type") == "pilot")
@@ -373,14 +398,13 @@ def mutate(store, data):
             row.update({key: data.get(key, "") for key in ("email", "email_found_on", "contact_form_url")})
             row.update(contact_candidate={}, approval={})
         elif action == "generate":
-            number = int(data["opportunity"])
-            if number not in OPPORTUNITIES:
+            number = "none" if data["opportunity"] == "none" else int(data["opportunity"])
+            if number != "none" and number not in OPPORTUNITIES:
                 raise ValueError("Select a valid opportunity.")
             settings = store.settings()
-            observation = data.get("observation", "")
+            observation = "" if number == "none" else data.get("observation", "")
             subject, body, short = outreach.compose(number, row["name"], observation,
-                                                    settings.get("sender") or "[Your name]",
-                                                    settings.get("address") or "[Postal address]")
+                                                    settings.get("sender") or "Nouman K.", icp=row.get("icp"))
             row.update(opportunity=number, observation=observation, draft_subject=subject,
                        draft_body=body, draft_short=short, draft_recipient=row.get("email", ""), approval={})
         elif action == "draft":
@@ -422,7 +446,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", kind)
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(content.encode("utf-8"))
@@ -439,6 +463,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/workspace.css":
             return self.send_content((ROOT / "workspace.css").read_text(), "text/css; charset=utf-8")
+        if url.path == "/workspace.js":
+            return self.send_content((ROOT / "workspace.js").read_text(), "text/javascript; charset=utf-8")
         if url.path == "/export":
             rows = [r for _, r in self.store.rows()]
             keys = sorted({key for row in rows for key in row})
@@ -474,12 +500,13 @@ class Handler(BaseHTTPRequestHandler):
                     if section == "outreach":
                         body = outbox_panel(self.server.outbox) + body
         except ValueError as error:
-            return self.send_content(render(section, "", str(error)), code=400)
+            return self.send_content(render(section, "", str(error), error=True), code=400)
         self.send_content(render(section, body, notice))
 
     def do_POST(self):
         if not self.local_request():
             return
+        interactive = self.headers.get("Accept") == "application/json"
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 8_000_000:
@@ -494,9 +521,14 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 target, notice = mutate(self.store, data)
         except (ValueError, KeyError) as error:
-            return self.send_content(render("review", '<p><a href="/">Return to review</a></p>', str(error)), code=400)
+            if interactive:
+                return self.send_content(json.dumps({"error": str(error)}), "application/json", code=400)
+            return self.send_content(render("review", '<p><a href="/">Return to review</a></p>', str(error), error=True), code=400)
+        location = f"/?view={target}&notice={quote(notice)}"
+        if interactive:
+            return self.send_content(json.dumps({"location": location}), "application/json")
         self.send_response(303)
-        self.send_header("Location", f"/?view={target}&notice={quote(notice)}")
+        self.send_header("Location", location)
         self.end_headers()
 
 

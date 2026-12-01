@@ -1,5 +1,7 @@
 # Revvix outreach scripts (pilot)
 
+For a first email without individual research, choose **None — default email for this specialty** and click **Generate draft**. The workspace uses the organization’s specialty. The terminal equivalent is `python outreach.py draft none --clinic "Example Clinic" --icp ABA`. Omit the specialty to use the general booking email.
+
 ## Generate an opportunity-based draft
 
 From the project folder with the virtual environment active, run `python outreach.py list` to see the [48 business opportunities](outreach_signals.md#business-opportunities-for-healthcare-outreach). Use `python outreach.py scan https://clinic.example` with the real URL to get evidence candidates for eight opportunities. Review the cited instructions and any external intake, booking, or referral routes before choosing what to mention.
@@ -22,7 +24,7 @@ Both commands print a subject, an email, and a short message. A draft with an ob
 
 ## Write the first email by hand
 
-With evidence, open with one verified observation, describe the friction a family or staff member might recognize, and offer one specific next step. For a discovery message, ask one question about the clinic’s current workflow. Include your name, Revvix, your postal address, and a way to opt out.
+With evidence, open with one verified observation, describe the friction a family or staff member might recognize, and offer one specific next step. For a discovery message, ask one question about the clinic’s current workflow. Sign as Nouman K., Revvix AI, and include a way to opt out.
 
 Replace the placeholders in the follow-up and phone scripts with details from your pilot tracker.
 
@@ -32,7 +34,8 @@ Hi {Owner first name},
 
 Just checking this reached you. If now is not a good time, no problem at all. Reply "no" and I will not write again.
 
-{Your name}
+Nouman K.
+Revvix AI
 
 After that, stop. Never email someone who replied "no" or asked to be removed. Mark opted_out yes.
 

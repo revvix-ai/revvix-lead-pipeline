@@ -443,21 +443,59 @@ def scan(url, labels):
     print("Confirm the workflow and check for existing tools before drafting.")
 
 
-def compose(number, clinic, observation="", sender="[Your name]", address="[Postal address]"):
-    question, topic, friction, improvement, next_step = OUTREACH_COPY[number]
+DEFAULT_EMAILS = {
+    "ABA": (
+        "From the first ABA inquiry to intake",
+        "When a parent reaches out about ABA, they often have one immediate question: what happens next?",
+        "A simple intake flow can let them request a callback, tell you when they’re available, and get confirmation that someone will follow up. Your intake team can see who’s still waiting, even on a busy afternoon.",
+        "Would it be useful if I sent a one-page example of that flow?",
+    ),
+    "Speech": (
+        "Booking a first speech evaluation",
+        "Finding a time for a first speech evaluation can take a few calls, especially when a family is working around school or work.",
+        "One option is to let families send their availability with the request. Your scheduler can offer a suitable time, and a confirmation and reminder can go out automatically.",
+        "Would you like to see a short example from the family’s side?",
+    ),
+    "Therapy OT": (
+        "Finding a time that works for OT",
+        "A time that works for an initial OT evaluation may be hard to keep if the person later needs regular visits.",
+        "A booking request can capture preferred days and locations up front. That gives your scheduler a starting point for both the first visit and any recurring appointments.",
+        "Would a sample booking form be useful to your team?",
+    ),
+    "Home Health": (
+        "After a home-health referral arrives",
+        "When a referring office sends a home-health referral, a quick acknowledgment can save a second call just to check it arrived.",
+        "A receipt can go back automatically while your coordinator sees who owns the next step and whether the first visit has been arranged.",
+        "Would it be helpful if I sent an example of the receipt and the coordinator’s view?",
+    ),
+    "General": (
+        "From appointment request to confirmation",
+        "When someone asks for an appointment between calls, it helps to give them a next step straight away.",
+        "A short request form can collect preferred times, confirm receipt, and put the request in front of the person who handles booking.",
+        "Would you like a simple example you could compare with your current process?",
+    ),
+}
+
+
+def compose(number, clinic, observation="", sender="Nouman K.", *, icp="General"):
     observation = observation.strip()
-    subject = topic
-    if observation:
-        if observation[-1] not in ".!?":
-            observation += "."
-        invitation = f"Would it help if I sent {next_step}?"
-        message = f"{observation}\n\n{friction}\n\n{improvement} {invitation}"
-        compact = f"{observation} {invitation}"
+    if number == "none":
+        subject, opening, benefit, invitation = DEFAULT_EMAILS.get(icp, DEFAULT_EMAILS["General"])
+        message = f"{opening}\n\n{benefit}\n\n{invitation}"
+        compact = f"{opening} {invitation}"
     else:
-        message = compact = question
+        question, subject, friction, improvement, next_step = OUTREACH_COPY[number]
+        if observation:
+            if observation[-1] not in ".!?":
+                observation += "."
+            invitation = f"Would it help if I sent {next_step}?"
+            message = f"{observation}\n\n{friction}\n\n{improvement} {invitation}"
+            compact = f"{observation} {invitation}"
+        else:
+            message = compact = question
     body = (
         f"Hi {clinic} team,\n\n{message}\n\n"
-        f"If you’d prefer no follow-up, just let me know.\n\n{sender}\nRevvix\n{address}"
+        f"If you’d prefer no follow-up, just let me know.\n\n{sender}\nRevvix AI"
     )
     short = f"Hi {clinic} team, {compact}"
     return subject, body, short
@@ -472,11 +510,14 @@ def main():
     commands.add_parser("list")
     commands.add_parser("scan").add_argument("url")
     draft = commands.add_parser("draft")
-    draft.add_argument("opportunity", type=int, choices=labels)
+    draft.add_argument("opportunity", type=lambda value: "none" if value.lower() == "none" else int(value),
+                       choices=["none", *labels])
+    draft.add_argument("--icp", choices=DEFAULT_EMAILS, default="General", help="Specialty for the default email")
     draft.add_argument("--clinic", required=True)
     draft.add_argument("--observation", help="A verified fact in your own words. Omit for a discovery email.")
     args = parser.parse_args()
     if args.command == "list":
+        print("none. Default email for the specialty")
         for number, label in labels.items():
             print(f"{number:02d}. {label}")
     elif args.command == "scan":
@@ -485,7 +526,7 @@ def main():
             parser.error("Provide a full website URL starting with http:// or https://.")
         scan(args.url, labels)
     else:
-        subject, body, short = compose(args.opportunity, args.clinic, args.observation or "")
+        subject, body, short = compose(args.opportunity, args.clinic, args.observation or "", icp=args.icp)
         print(f"Subject: {subject}\n\n{body}\n\nShort message:\n{short}")
 
 

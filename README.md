@@ -2,6 +2,8 @@
 
 ## Local outreach workspace
 
+The jobs, outbox, and organization views refresh in the background. Use **Pause auto-refresh** or **Refresh now** to control updates. The workspace holds changes to a panel while you’re editing or focused there, and keeps your inputs when a form submission returns an error.
+
 With dependencies installed, run `venv/bin/python workspace.py` and open **http://127.0.0.1:8765**. On first launch the app reads the existing lead and pilot CSVs into `.revvix/workspace.sqlite3`. If you tracked outreach separately, merge your latest pilot CSV under **Settings** before reviewing drafts. Imports fill blank fields and apply opt-outs. Review any conflicting activity dates or notes in the organization record.
 
 Use **Campaigns** to search the registry or queue website research. Confirm candidate sites in **Review Queue**, then run contact and evidence research. Pick an opportunity and generate, edit, and approve a draft. **Outreach** shows message delivery and recorded outcomes. **Analytics** summarizes recorded results. Job progress appears under **Campaigns** and unfinished research resumes when you reopen the app.
