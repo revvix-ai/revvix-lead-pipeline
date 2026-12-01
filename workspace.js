@@ -51,8 +51,10 @@
         if (warning && !window.confirm(warning)) return;
         if (otherEdits && !window.confirm("Another form has unsaved edits. Continue and discard those edits?")) return;
 
-        const body = new URLSearchParams(new FormData(form));
-        const action = body.get("action");
+        const fields = new FormData(form);
+        const action = fields.get("action");
+        const restoring = action === "restore_backup";
+        const body = restoring ? fields.get("backup_file") : new URLSearchParams(fields);
         const button = event.submitter || form.querySelector("button");
         const controls = Array.from(form.elements).filter(control => !control.disabled);
         const originalLabel = button.textContent;
@@ -68,9 +70,11 @@
         showFeedback(progress);
         let error;
         try {
-            const response = await fetch(location.pathname, {
+            const headers = {Accept: "application/json"};
+            if (restoring) headers["X-CSRF-Token"] = fields.get("token");
+            const response = await fetch(restoring ? "/restore" : location.pathname, {
                 method: "POST",
-                headers: {Accept: "application/json"},
+                headers,
                 body,
             });
             if (!response.headers.get("content-type")?.includes("application/json")) {
@@ -88,7 +92,7 @@
                     const current = new URL(location.href);
                     if (next.searchParams.get("id") === current.searchParams.get("id") &&
                             next.searchParams.has("id")) {
-                        for (const key of ["view", "q", "specialty", "page"]) {
+                        for (const key of ["view", "q", "specialty", "page", "campaign"]) {
                             if (current.searchParams.has(key)) next.searchParams.set(key, current.searchParams.get(key));
                         }
                     }

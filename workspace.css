@@ -26,6 +26,8 @@ small{font-size:.875rem;color:#405a5d}
 .detail header h2{margin:8px 0 0}
 .detail header p{margin:3px 0}
 .cards,.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr));gap:16px;margin-bottom:18px}
+.settings-stack{--settings-gap:1.25rem;display:grid;gap:var(--settings-gap);min-width:0}
+.settings-stack>.cards{gap:var(--settings-gap);margin-bottom:0}
 .metric{display:grid;gap:4px}
 .metric strong{font-size:2rem}
 .notice{padding:10px 14px;border:1px solid #a7ccb1;border-radius:8px;background:#eaf8ee}
@@ -60,6 +62,34 @@ button{min-height:40px;display:inline-flex;align-items:center;gap:8px}
 button:disabled{opacity:.7;cursor:wait}
 .spinner{width:.9em;height:.9em;flex:none;border:.15em solid currentColor;border-inline-end-color:transparent;border-radius:50%;animation:spin .75s linear infinite}
 .mail-copy{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
+/* Mailbox health */
+.mailbox-health-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    margin: 0;
+    gap: 0;
+    font-size: .875rem;
+}
+.mailbox-health-grid dt,
+.mailbox-health-grid dd {
+    margin: 0;
+    padding: 7px 0;
+    border-bottom: 1px solid #e0e9e7;
+    overflow-wrap: anywhere;
+}
+.mailbox-health-grid dt {
+    color: #405a5d;
+    padding-right: 12px;
+}
+.mailbox-health-grid dd {
+    text-align: right;
+    font-weight: 500;
+    color: #122b30;
+}
+.mailbox-health-grid dt:last-of-type,
+.mailbox-health-grid dd:last-of-type {
+    border-bottom: none;
+}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.spinner{animation:none}}
 @media(max-width:850px){body{grid-template-columns:1fr}.sidebar{padding:12px 16px}.brand{margin:0 0 9px}.brand span{display:none}nav{display:flex;flex-wrap:wrap}}

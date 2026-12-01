@@ -24,6 +24,13 @@ Use **Campaigns** to search the registry or queue website research. Confirm cand
 
 Keep the local workspace running with both mail connections unlocked when a follow-up is due. Inbox sync reads the Inbox folder with a read-only IMAP connection. It checks every 20 seconds and holds scheduled sending when the last completed sync is more than 60 seconds old.
 
+### Reports and recovery
+
+- Give a registry search, research batch, or CSV import a **Campaign name**. An organization counts toward its first named campaign. **Analytics → Results by campaign** shows website, contact, and outreach results. Select a campaign name to see its organizations. Existing pilot members are attributed to **Pilot**.
+- **Settings → Mailbox health** shows the unlocked or locked status, latest SMTP test and delivery outcome, and the last completed inbox sync for the session.
+- **Settings → Backup and restore** downloads a consistent SQLite snapshot. To restore, select a Revvix backup file, stage it, and restart the workspace. Revvix saves a `pre-restore-*.sqlite3` safety copy in `.revvix`, pauses outbound mail, and cancels restored queued sends. Reconcile mailbox activity since the backup before resuming outreach.
+- SMTP and IMAP app passwords are held in process memory and are absent from backups. Enter the same credentials again after a restart to unlock the saved account settings.
+
 **Working through your pilot?** Use `python outreach.py list` to see 48 business opportunities, `python outreach.py scan URL` to find public evidence candidates for eight of them, and `python outreach.py draft` with an opportunity number and clinic name to generate an email or short message. Add a verified observation when available. See the [step-by-step example](START_HERE.md#turn-a-business-opportunity-into-a-message) and [email and phone scripts](docs/outreach_scripts.md).
 
 This is a first-stage lead sourcing and qualification pipeline for US healthcare organizations.

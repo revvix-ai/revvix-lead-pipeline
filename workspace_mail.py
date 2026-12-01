@@ -46,6 +46,8 @@ class Outbox:
                 db.execute("ALTER TABLE outbound ADD COLUMN parent_id INTEGER")
             if "due_at" not in columns:
                 db.execute("ALTER TABLE outbound ADD COLUMN due_at TEXT")
+            if "finished_at" not in columns:
+                db.execute("ALTER TABLE outbound ADD COLUMN finished_at TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS outbound_parent ON outbound(parent_id,state)")
             db.execute("UPDATE outbound SET state='Uncertain', detail=? WHERE state='Sending'",
                        ("Interrupted during delivery. Check with your provider before contacting this recipient again.",))
@@ -150,6 +152,20 @@ class Outbox:
                               CASE WHEN kind='Follow-up' AND state IN ('Queued','Deferred') THEN 0 ELSE 1 END,
                               CASE WHEN kind='Follow-up' AND state IN ('Queued','Deferred') THEN due_at END,
                               id DESC LIMIT 100""").fetchall()
+
+    def health(self):
+        with self.lock, self.store.connection() as db:
+            account = self.account(db)
+            key = json.dumps(account)
+            test = db.execute("""SELECT * FROM outbound WHERE account=? AND kind='Test'
+                                ORDER BY id DESC LIMIT 1""", (key,)).fetchone()
+            last = db.execute("""SELECT * FROM outbound WHERE account=?
+                                AND state IN ('Accepted','Failed','Uncertain','Bounced')
+                                ORDER BY COALESCE(finished_at,created_at) DESC,id DESC LIMIT 1""", (key,)).fetchone()
+            paused, unlocked = self.paused(db), bool(self.password)
+        _, fresh, detail = self.inbox.status(account)
+        return {"account": account, "unlocked": unlocked, "paused": paused, "test": test, "last": last,
+                "inbox_fresh": fresh, "inbox_detail": detail, "inbox_last_success": self.inbox.last_success()}
 
     def recent_replies(self):
         with self.store.connection() as db:
@@ -267,8 +283,9 @@ class Outbox:
         state, detail = deliver(account, password, job, before_submit, parent_message)
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("UPDATE outbound SET state=?,detail=? WHERE id=? AND (state='Sending' OR ?='Accepted')",
-                       (state, detail, job["id"], state))
+            db.execute("""UPDATE outbound SET state=?,detail=?,
+                          finished_at=CASE WHEN ?='Queued' THEN NULL ELSE CURRENT_TIMESTAMP END
+                          WHERE id=? AND (state='Sending' OR ?='Accepted')""", (state, detail, state, job["id"], state))
             if state == "Accepted" and job["lead_id"] is not None:
                 row = self.store.read(job["lead_id"], db)
                 if not row.get("contacted_on"):

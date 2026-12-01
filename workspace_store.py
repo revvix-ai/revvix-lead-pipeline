@@ -121,17 +121,52 @@ class Store:
                     id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL, kind TEXT NOT NULL,
                     payload TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
+                CREATE TABLE IF NOT EXISTS campaign (
+                    id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE
+                );
+                CREATE TABLE IF NOT EXISTS campaign_member (
+                    lead_id INTEGER PRIMARY KEY REFERENCES lead(id),
+                    campaign_id INTEGER NOT NULL REFERENCES campaign(id)
+                );
             """)
+            if "campaign_id" not in {row["name"] for row in db.execute("PRAGMA table_info(job)")}:
+                db.execute("ALTER TABLE job ADD COLUMN campaign_id INTEGER REFERENCES campaign(id)")
+            if db.execute("SELECT 1 FROM lead WHERE json_extract(data,'$.pilot')=1 LIMIT 1").fetchone():
+                pilot = self.campaign_id(db, "Pilot")
+                db.execute("""INSERT OR IGNORE INTO campaign_member
+                              SELECT id, ? FROM lead WHERE json_extract(data,'$.pilot')=1""", (pilot,))
             db.execute("UPDATE job SET state='Queued' WHERE state='Running'")
+
+    @staticmethod
+    def campaign_id(db, name):
+        name = name.strip()
+        if not name:
+            return None
+        if len(name) > 100:
+            raise ValueError("Campaign names must be 100 characters or fewer.")
+        db.execute("INSERT OR IGNORE INTO campaign(name) VALUES(?)", (name,))
+        return db.execute("SELECT id FROM campaign WHERE name=?", (name,)).fetchone()[0]
+
+    def campaign_members(self):
+        with self.connection() as db:
+            return {row["lead_id"]: row["name"] for row in db.execute("""
+                SELECT member.lead_id, campaign.name
+                FROM campaign_member AS member JOIN campaign ON campaign.id=member.campaign_id
+            """)}
+
+    def campaign_names(self):
+        with self.connection() as db:
+            return [row[0] for row in db.execute("SELECT name FROM campaign ORDER BY name")]
 
     @staticmethod
     def key(row):
         return "|".join(row.get(field, "").strip().casefold() for field in ("name", "city", "phone"))
 
-    def import_rows(self, rows, pilot=False):
+    def import_rows(self, rows, pilot=False, campaign="", campaign_id=None):
         added = updated = 0
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            campaign_id = campaign_id or self.campaign_id(db, campaign or ("Pilot" if pilot else ""))
             existing = {record["identity"]: record["id"] for record in db.execute("SELECT id,identity FROM lead")}
             by_key = {}
             for record in db.execute("SELECT id,data FROM lead"):
@@ -165,13 +200,16 @@ class Store:
                     existing[identity] = cursor.lastrowid
                     by_key.setdefault(key, []).append(cursor.lastrowid)
                     added += 1
+                    match = cursor.lastrowid
+                if campaign_id:
+                    db.execute("INSERT OR IGNORE INTO campaign_member VALUES(?,?)", (match, campaign_id))
         return added, updated
 
-    def import_text(self, raw, pilot=False):
+    def import_text(self, raw, pilot=False, campaign=""):
         reader = csv.DictReader(io.StringIO(raw.lstrip("\ufeff")))
         if not reader.fieldnames or "name" not in reader.fieldnames:
             raise ValueError("CSV needs a name column. Use the existing leads or pilot header.")
-        return self.import_rows(reader, pilot)
+        return self.import_rows(reader, pilot, campaign=campaign)
 
     def rows(self):
         with self.connection() as db:
@@ -198,16 +236,22 @@ class Store:
         with self.connection() as db:
             db.executemany("INSERT OR REPLACE INTO setting VALUES(?,?)", values.items())
 
-    def enqueue(self, kind, items):
+    def enqueue(self, kind, items, campaign=""):
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             batch = db.execute("SELECT COALESCE(MAX(batch),0)+1 FROM job").fetchone()[0]
-            db.executemany("INSERT INTO job(kind,payload,batch) VALUES(?,?,?)",
-                           [(kind, json.dumps(item), batch) for item in items])
+            campaign_id = self.campaign_id(db, campaign)
+            db.executemany("INSERT INTO job(kind,payload,batch,campaign_id) VALUES(?,?,?,?)",
+                           [(kind, json.dumps(item), batch, campaign_id) for item in items])
+            if campaign_id and kind == "Research":
+                db.executemany("INSERT OR IGNORE INTO campaign_member VALUES(?,?)",
+                               [(item, campaign_id) for item in items])
 
     def jobs(self):
         with self.connection() as db:
-            return db.execute("SELECT * FROM job ORDER BY id DESC LIMIT 100").fetchall()
+            return db.execute("""SELECT job.*,campaign.name AS campaign_name FROM job
+                                 LEFT JOIN campaign ON campaign.id=job.campaign_id
+                                 ORDER BY job.id DESC LIMIT 100""").fetchall()
 
     def run_job(self):
         with self.connection() as db:
@@ -235,7 +279,7 @@ class Store:
             taxonomy, code = ICPS[specialty]
             records = fetch_npi(taxonomy, state_code, city or None, strict=True)
             rows = (parse_record(record, specialty, code) for record in records)
-            added, updated = self.import_rows(row for row in rows if row)
+            added, updated = self.import_rows((row for row in rows if row), campaign_id=job["campaign_id"])
             detail = f"{added} added, {updated} matched"
         except Exception as error:
             state, detail = "Failed", str(error)[:400]

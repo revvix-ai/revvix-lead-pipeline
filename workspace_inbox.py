@@ -60,6 +60,7 @@ class Inbox:
         self.poll_lock = Lock()
         self.requested = Event()
         self.last_sync = 0
+        self.last_success_utc = ""
         self.message = "Inbox has not synced in this session."
         self.generation = 0
 
@@ -100,6 +101,7 @@ class Inbox:
     def invalidate(self):
         self.generation += 1
         self.last_sync = 0
+        self.last_success_utc = ""
         self.message = "Inbox needs a fresh sync."
 
     def disconnect(self):
@@ -111,6 +113,10 @@ class Inbox:
     def status(self, account):
         with self.lock, self.store.connection() as db:
             return self.config(db), self.fresh(account, db), self.message
+
+    def last_success(self):
+        with self.lock:
+            return self.last_success_utc
 
     def fresh(self, account, db):
         return bool(account and self.config(db).get("account") == account and self.last_sync
@@ -136,6 +142,8 @@ class Inbox:
                 if generation != self.generation:
                     return False
                 self.last_sync = monotonic() if caught_up else 0
+                if caught_up:
+                    self.last_success_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
                 self.message = message
             return caught_up
 
