@@ -1,0 +1,447 @@
+"""Run the Revvix browser workspace on this computer."""
+
+import csv
+import io
+import json
+import re
+import secrets
+import threading
+from html import escape
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, urlsplit
+
+import outreach
+from config import ICPS
+from workspace_store import Store, public_url, yes
+
+ROOT = Path(__file__).resolve().parent
+TOKEN = secrets.token_urlsafe(32)
+PORT = 8765
+OPPORTUNITIES = outreach.catalog()
+NAV = {"review": "Review Queue", "leads": "Organizations", "campaigns": "Campaigns",
+       "outreach": "Outreach", "analytics": "Analytics", "settings": "Settings"}
+
+
+def h(value):
+    return escape(str(value or ""), quote=True)
+
+
+def link(url, label=None):
+    return (f'<a href="{h(url)}" target="_blank" rel="noopener noreferrer">{h(label or url)}</a>'
+            if public_url(url) else "")
+
+
+def field(label, name, value="", kind="text"):
+    return f'<label>{h(label)}<input name="{name}" type="{kind}" value="{h(value)}"></label>'
+
+
+def area(label, name, value="", rows=4):
+    return f'<label>{h(label)}<textarea name="{name}" rows="{rows}">{h(value)}</textarea></label>'
+
+
+def select(label, name, options, current=""):
+    items = "".join(f'<option value="{h(key)}" {"selected" if str(key) == str(current) else ""}>'
+                    f'{h(value)}</option>' for key, value in options)
+    return f'<label>{h(label)}<select name="{name}">{items}</select></label>'
+
+
+def form(action, fields, label, lead_id="", secondary=False):
+    style = ' class="secondary"' if secondary else ""
+    return (f'<form method="post"><input type="hidden" name="token" value="{TOKEN}">'
+            f'<input type="hidden" name="action" value="{action}">'
+            f'<input type="hidden" name="id" value="{lead_id}">{fields}'
+            f'<button{style}>{h(label)}</button></form>')
+
+
+def status(row):
+    if yes(row.get("opted_out")):
+        return "Opted out"
+    if row.get("contacted_on"):
+        return "Contacted"
+    if row.get("approval"):
+        return "Approved"
+    if row.get("draft_body"):
+        return "Draft"
+    return row.get("research_status") or ("Pilot" if row.get("pilot") else "Unreviewed")
+
+
+def eligible(row, mode):
+    if mode == "missing":
+        return not row.get("website") and not row.get("proposed_website")
+    if mode == "verified":
+        return bool(row.get("website_verified"))
+    return True
+
+
+def list_page(section, rows, query, selected=None):
+    search, specialty = query.get("q", ""), query.get("specialty", "")
+    page = max(1, int(query.get("page", "1")))
+    if section == "review":
+        rows = [(i, r) for i, r in rows if not yes(r.get("opted_out")) and not r.get("contacted_on")
+                and (r.get("pilot") or r.get("proposed_website") or r.get("website_verified") or r.get("draft_body"))]
+    elif section == "outreach":
+        rows = [(i, r) for i, r in rows if r.get("pilot") or r.get("contacted_on") or r.get("approval") or yes(r.get("opted_out"))]
+    rows = [(i, r) for i, r in rows if (not specialty or r.get("icp") == specialty)
+            and (not search or search.casefold() in " ".join(r.get(k, "") for k in ("name", "city", "email", "npi")).casefold())]
+    filters = (f'<form method="get" class="filters"><input type="hidden" name="view" value="{section}">'
+               f'{field("Search", "q", search)}{select("Specialty", "specialty", [("", "All specialties"), *((k, k) for k in ICPS)], specialty)}'
+               '<button class="secondary">Filter</button></form>')
+    base = f'/?view={section}&amp;q={quote(search)}&amp;specialty={quote(specialty)}'
+    start = (page - 1) * 30
+    items = []
+    for lead_id, row in rows[start:start + 30]:
+        state = status(row)
+        active = ' class="active"' if selected == lead_id else ""
+        location = ", ".join(filter(None, (row.get("city"), row.get("state"))))
+        items.append(f'<a{active} href="{base}&amp;page={page}&amp;id={lead_id}">'
+                     f'<strong>{h(row["name"])}</strong><small>{h(row.get("icp"))} · {h(location)}</small>'
+                     f'<span class="badge">{h(state)}</span></a>')
+    pages = (f'<a href="{base}&amp;page={page - 1}">Previous</a>' if page > 1 else "")
+    if start + 30 < len(rows):
+        pages += f'<a href="{base}&amp;page={page + 1}">Next</a>'
+    return (f'<section class="queue"><h2>{len(rows):,} organizations</h2>{filters}'
+            f'<div class="queue-items">{"".join(items) or "<p>No organizations match these filters.</p>"}</div>'
+            f'<div class="pager">{pages}</div></section>')
+
+
+def details(lead_id, row):
+    site = row.get("website", "")
+    proposed = row.get("proposed_website", "")
+    contact = row.get("contact_candidate") or {}
+    report = row.get("report") or {}
+    evidence = "".join(
+        f'<article class="evidence"><strong>{item["number"]:02d} · {h(OPPORTUNITIES[item["number"]])}</strong>'
+        f'<blockquote>{h(item["excerpt"])}</blockquote>{link(item["url"], "Open evidence")}</article>'
+        for item in report.get("evidence", [])
+    )
+    routes = "".join(f'<li>{link(url)}</li>' for url in report.get("routes", []))
+    errors = "".join(f'<li>{h(error)}</li>' for error in report.get("errors", []))
+    website_label = "Confirmed website" if row.get("website_verified") else "Website to check"
+    site_fields = field("Website URL", "website", site or proposed, "url")
+    site_help = h(row.get("website_title")) if proposed else ""
+    identity = " · ".join(str(v) for v in (row.get("address"), row.get("city"), row.get("state"), row.get("phone")) if v)
+    website_box = (f'<h2>Website and contact</h2><p>{h(identity)}</p><p>{website_label} · '
+                   f'{link(site or proposed) or "No match yet"}</p><p>{site_help}</p>'
+                   + form("website", site_fields, "Confirm website", lead_id)
+                   + (form("reject_website", "", "Reject candidate", lead_id, True) if proposed else "")
+                   + form("research", "", "Run research", lead_id, True))
+    contact_fields = (
+        field("Email to use", "email", contact.get("email") or row.get("email"), "email")
+        + field("Email source URL", "email_found_on", contact.get("email_found_on") if contact.get("email")
+                else row.get("email_found_on"), "url")
+        + field("Contact form URL", "contact_form_url", contact.get("contact_form_url") or row.get("contact_form_url"), "url")
+    )
+    research = (
+        f'<section class="panel">{website_box}<hr><p>{h(contact.get("email_status") or row.get("email_status"))} '
+        f'{link(contact.get("email_found_on") or row.get("email_found_on"), "Open email source")}</p>'
+        f'{form("contact", contact_fields, "Save contact", lead_id)}'
+        f'<hr><h2>Opportunity evidence</h2><p>{h(row.get("research_status"))}</p>'
+        f'{evidence or "<p>No matching public evidence recorded. You can choose an opportunity for discovery.</p>"}'
+        f'<ul>{routes}</ul><ul>{errors}</ul></section>'
+    )
+    draft_fields = (
+        select("Opportunity", "opportunity", OPPORTUNITIES.items(), row.get("opportunity") or 1)
+        + area("Verified observation (optional)", "observation", row.get("observation"))
+    )
+    editor = (field("Draft recipient", "recipient", row.get("draft_recipient") or row.get("email"), "email")
+              + field("Subject", "subject", row.get("draft_subject"))
+              + area("Email body", "body", row.get("draft_body"), 10))
+    if row.get("draft_body"):
+        editor += '<label class="check"><input type="checkbox" name="approve" value="yes"> Approve this draft</label>'
+    tracked = (select("Channel", "channel", [(v, v.title()) for v in ("email", "phone", "form")], row.get("channel"))
+               + field("Contacted on", "contacted_on", row.get("contacted_on"))
+               + area("Notes", "notes", row.get("notes")))
+    for key in ("reached", "replied", "interested", "opted_out"):
+        checked = "checked" if yes(row.get(key)) else ""
+        tracked += f'<label class="check"><input type="checkbox" name="{key}" value="yes" {checked}> {h(key.replace("_", " ").title())}</label>'
+    return (f'<div class="detail"><header><span class="badge">{h(status(row))}</span><h2>{h(row["name"])}</h2>'
+            f'<p>{h(row.get("icp"))} · {h(row.get("city"))}</p></header>{research}'
+            f'<section class="panel"><h2>Draft</h2>{form("generate", draft_fields, "Generate draft", lead_id)}'
+            f'{form("draft", editor, "Save draft", lead_id, True)}'
+            f'<p>{h(row.get("draft_short"))}</p></section>'
+            f'<section class="panel"><h2>Outreach history</h2>{form("track", tracked, "Save outcome", lead_id)}</section></div>')
+
+
+def campaigns(store):
+    types = [(name, name) for name in ICPS]
+    registry = (select("Specialty", "specialty", types) + field("State", "state", "TX")
+                + field("City (optional)", "city"))
+    batch = (select("Specialty", "specialty", [("", "All specialties"), *types])
+             + select("Research target", "mode", [("missing", "Retry organizations without websites"),
+                                                  ("verified", "Find contacts and evidence on confirmed sites")])
+             + field("Batch size (1–25)", "limit", "25", "number"))
+    items = "".join(
+        f'<tr><td>{job["batch"]}</td><td>{h(job["kind"])}</td><td>{h(job["state"])}</td>'
+        f'<td>{h(job["detail"])}</td><td>'
+        f'{form("retry", "", "Retry", job["id"], True) if job["state"] == "Failed" else ""}</td></tr>'
+        for job in store.jobs()
+    )
+    return (f'<div class="cards"><section class="panel"><h2>Collect organizations</h2>{form("collect", registry, "Search NPI Registry")}</section>'
+            f'<section class="panel"><h2>Research a batch</h2>{form("batch", batch, "Queue research")}</section></div>'
+            f'<section class="panel"><h2>Background jobs</h2><a href="/?view=campaigns">Refresh progress</a>'
+            f'<table><thead><tr><th>Batch</th><th>Work</th><th>Status</th><th>Result</th><th></th></tr></thead>'
+            f'<tbody>{items}</tbody></table></section>')
+
+
+def settings_page(store):
+    settings = store.settings()
+    identity = (field("Sender name", "sender", settings.get("sender"))
+                + field("Postal address", "address", settings.get("address")))
+    import_fields = (select("File type", "type", [("leads", "Master leads"), ("pilot", "Pilot / outreach tracker")])
+                     + area("Paste CSV, including the header row", "csv", rows=7))
+    return (f'<div class="cards"><section class="panel"><h2>Sender identity</h2>{form("settings", identity, "Save settings")}'
+            '<p>Used in generated drafts. Mailbox connections are a later increment.</p></section>'
+            f'<section class="panel"><h2>Import or export</h2>{form("import", import_fields, "Merge CSV")}'
+            '<p>Imports fill gaps and retain existing edits. Opt-outs from pilot files are applied immediately.</p>'
+            '<a href="/export">Export organizations and outreach</a></section></div>')
+
+
+def analytics(rows):
+    values = [row for _, row in rows]
+    measures = {
+        "Organizations": len(values),
+        "Confirmed websites": sum(bool(row.get("website_verified")) for row in values),
+        "Email addresses": sum(bool(row.get("email")) for row in values),
+        "Contacted": sum(bool(row.get("contacted_on")) for row in values),
+        "Replies": sum(yes(row.get("replied")) for row in values),
+        "Interested": sum(yes(row.get("interested")) for row in values),
+    }
+    cards = "".join(f'<article class="metric"><span>{label}</span><strong>{value:,}</strong></article>'
+                    for label, value in measures.items())
+    breakdown = ""
+    for specialty in ICPS:
+        group = [row for row in values if row.get("icp") == specialty and row.get("contacted_on")]
+        replies = sum(yes(row.get("replied")) for row in group)
+        rate = f"{replies / len(group):.0%}" if group else "—"
+        breakdown += f"<tr><td>{h(specialty)}</td><td>{len(group)}</td><td>{replies}</td><td>{rate}</td></tr>"
+    return (f'<div class="metrics">{cards}</div><section class="panel"><h2>Results by specialty</h2>'
+            f'<table><thead><tr><th>Specialty</th><th>Contacted</th><th>Replies</th><th>Reply rate</th></tr></thead>'
+            f'<tbody>{breakdown}</tbody></table></section>')
+
+
+def render(section, body, notice):
+    nav = "".join(f'<a href="/?view={key}" {"aria-current=page" if key == section else ""}>{title}</a>'
+                  for key, title in NAV.items())
+    flash = f'<p class="notice" role="status">{h(notice)}</p>' if notice else ""
+    return (f'<!doctype html><html lang="en"><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>{NAV[section]} · Revvix</title><link rel="stylesheet" href="/workspace.css">'
+            '<body><aside class="sidebar"><a class="brand" href="/">Revvix<span>Outreach workspace</span></a>'
+            f'<nav aria-label="Workspace">{nav}</nav></aside><main><h1>{NAV[section]}</h1>{flash}{body}</main></body></html>')
+
+
+def mutate(store, data):
+    action = data.get("action")
+    lead_id = int(data.get("id") or 0)
+    if action in {"collect", "batch", "retry"}:
+        if action == "collect":
+            specialty, region = data["specialty"], data["state"].upper()
+            if specialty not in ICPS or not re.fullmatch(r"[A-Z]{2}", region):
+                raise ValueError("Choose a specialty and a two-letter state code.")
+            store.enqueue("Registry", [(specialty, region, data.get("city", ""))])
+        elif action == "batch":
+            limit = int(data["limit"])
+            if not 1 <= limit <= 25 or data["mode"] not in {"missing", "verified"}:
+                raise ValueError("Choose a research target and a batch size between 1 and 25.")
+            with store.connection() as db:
+                attempted = {json.loads(r[0]): r[1] for r in db.execute(
+                    "SELECT payload,state FROM job WHERE kind='Research' ORDER BY id"
+                )}
+            queue = [i for i, row in store.rows() if eligible(row, data["mode"])
+                     and (not data["specialty"] or row.get("icp") == data["specialty"])
+                     and not yes(row.get("opted_out"))
+                     and attempted.get(i) not in {"Queued", "Running"}
+                     and (attempted.get(i) != "Done" or (data["mode"] == "verified" and not row.get("report")))]
+            store.enqueue("Research", queue[:limit])
+            return "campaigns", f"Queued {len(queue[:limit])} organizations."
+        else:
+            with store.connection() as db:
+                db.execute("UPDATE job SET state='Queued', detail='' WHERE id=? AND state='Failed'", (lead_id,))
+        return "campaigns", "Job queued."
+    if action == "settings":
+        store.save_settings({key: data.get(key, "") for key in ("sender", "address")})
+        return "settings", "Sender settings saved."
+    if action == "import":
+        added, matched = store.import_text(data.get("csv", ""), data.get("type") == "pilot")
+        return "settings", f"Imported {added} new records and matched {matched} existing records."
+    if action == "research":
+        store.read(lead_id)
+        store.enqueue("Research", [lead_id])
+        return "campaigns", "Research queued."
+
+    with store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = store.read(lead_id, db)
+        if action == "website":
+            website = data.get("website", "")
+            if not public_url(website):
+                raise ValueError("Enter a full HTTP or HTTPS website URL.")
+            if website != row.get("website"):
+                row.update(report={}, contact_candidate={}, approval={}, email="", email_status="",
+                           email_found_on="", contact_form_url="")
+            row.update(website=website, website_verified=True, proposed_website="", research_status="Website confirmed")
+        elif action == "reject_website":
+            proposed = row.get("proposed_website")
+            if proposed:
+                rejected = row.get("rejected_websites", [])
+                row.update(proposed_website="", research_status="Website candidate rejected",
+                           rejected_websites=[*rejected, proposed])
+        elif action == "contact":
+            for key in ("email_found_on", "contact_form_url"):
+                if data.get(key) and not public_url(data[key]):
+                    raise ValueError("Contact source links must be full HTTP or HTTPS URLs.")
+            row.update({key: data.get(key, "") for key in ("email", "email_found_on", "contact_form_url")})
+            row.update(contact_candidate={}, approval={})
+        elif action == "generate":
+            number = int(data["opportunity"])
+            if number not in OPPORTUNITIES:
+                raise ValueError("Select a valid opportunity.")
+            settings = store.settings()
+            observation = data.get("observation", "")
+            subject, body, short = outreach.compose(number, row["name"], observation,
+                                                    settings.get("sender") or "[Your name]",
+                                                    settings.get("address") or "[Postal address]")
+            row.update(opportunity=number, observation=observation, draft_subject=subject,
+                       draft_body=body, draft_short=short, draft_recipient=row.get("email", ""), approval={})
+        elif action == "draft":
+            recipient = data.get("recipient", "")
+            subject, body = data.get("subject", ""), data.get("body", "")
+            approval = {}
+            if yes(data.get("approve")):
+                if not all((recipient, subject, body)):
+                    raise ValueError("An approved draft needs a recipient, subject, and body.")
+                if yes(row.get("opted_out")):
+                    raise ValueError("This organization has opted out.")
+                for saved in db.execute("SELECT data FROM lead"):
+                    other = json.loads(saved[0])
+                    if yes(other.get("opted_out")) and recipient.casefold() in {
+                            other.get(k, "").casefold() for k in ("email", "draft_recipient")}:
+                        raise ValueError("This recipient has opted out.")
+                approval = {"recipient": recipient, "subject": subject, "body": body}
+            row.update(draft_recipient=recipient, draft_subject=subject, draft_body=body, approval=approval)
+        elif action == "track":
+            previous_opt_out = yes(row.get("opted_out"))
+            row.update({key: data.get(key, "") for key in
+                        ("channel", "contacted_on", "notes", "reached", "replied", "interested", "opted_out")})
+            if previous_opt_out or yes(row["opted_out"]):
+                row.update(opted_out="Yes", approval={})
+        else:
+            raise ValueError("Unknown action.")
+        store.write(db, lead_id, row)
+        db.execute("INSERT INTO activity(lead_id,kind,payload) VALUES(?,?,?)",
+                   (lead_id, action, json.dumps({k: v for k, v in data.items() if k != "token"})))
+    return f"review&id={lead_id}", "Saved."
+
+
+class Handler(BaseHTTPRequestHandler):
+    @property
+    def store(self):
+        return self.server.store
+
+    def send_content(self, content, kind="text/html; charset=utf-8", code=200):
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(content.encode("utf-8"))
+
+    def local_request(self):
+        if self.headers.get("Host") not in {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}:
+            self.send_error(403)
+            return False
+        return True
+
+    def do_GET(self):
+        if not self.local_request():
+            return
+        url = urlsplit(self.path)
+        if url.path == "/workspace.css":
+            return self.send_content((ROOT / "workspace.css").read_text(), "text/css; charset=utf-8")
+        if url.path == "/export":
+            rows = [r for _, r in self.store.rows()]
+            keys = sorted({key for row in rows for key in row})
+            output = io.StringIO()
+            writer = csv.DictWriter(output, fieldnames=keys)
+            writer.writeheader()
+            for row in rows:
+                writer.writerow({k: "'" + v if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@"))
+                                 else v for k, v in row.items()})
+            return self.send_content(output.getvalue(), "text/csv; charset=utf-8")
+        if url.path != "/":
+            return self.send_error(404)
+        query = {key: values[0] for key, values in parse_qs(url.query).items()}
+        section = query.get("view", "review")
+        if section not in NAV:
+            return self.send_error(404)
+        notice = query.get("notice", "")
+        try:
+            if section == "campaigns":
+                body = campaigns(self.store)
+            elif section == "settings":
+                body = settings_page(self.store)
+            else:
+                rows = self.store.rows()
+                if section == "analytics":
+                    body = analytics(rows)
+                else:
+                    selected = int(query["id"]) if "id" in query else None
+                    queue = list_page(section, rows, query, selected)
+                    record = (details(selected, self.store.read(selected)) if selected else
+                              '<section class="empty"><h2>Choose an organization</h2><p>Review its website, evidence, draft, and outreach history here.</p></section>')
+                    body = f'<div class="split">{queue}{record}</div>'
+        except ValueError as error:
+            return self.send_content(render(section, "", str(error)), code=400)
+        self.send_content(render(section, body, notice))
+
+    def do_POST(self):
+        if not self.local_request():
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 8_000_000:
+                return self.send_error(413)
+            data = {key: values[0] for key, values in
+                    parse_qs(self.rfile.read(size).decode(), keep_blank_values=True).items()}
+            if not secrets.compare_digest(data.get("token", ""), TOKEN):
+                return self.send_error(403)
+            target, notice = mutate(self.store, data)
+        except (ValueError, KeyError) as error:
+            return self.send_content(render("review", '<p><a href="/">Return to review</a></p>', str(error)), code=400)
+        self.send_response(303)
+        self.send_header("Location", f"/?view={target}&notice={quote(notice)}")
+        self.end_headers()
+
+
+def main():
+    local = ROOT / ".revvix"
+    local.mkdir(exist_ok=True)
+    with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
+        store = Store(local / "workspace.sqlite3")
+        store.setup()
+        if not store.settings().get("initialized"):
+            for filename, pilot in (("leads.csv", False), ("pilot.csv", True)):
+                path = ROOT / filename
+                if path.exists():
+                    store.import_text(path.read_text(encoding="utf-8"), pilot)
+            store.save_settings({"initialized": "yes"})
+        server.store = store
+        stop = threading.Event()
+
+        def worker():
+            while not stop.is_set():
+                if not store.run_job():
+                    stop.wait(1)
+
+        threading.Thread(target=worker, daemon=True).start()
+        print(f"Revvix workspace: http://127.0.0.1:{PORT}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            stop.set()
+
+
+if __name__ == "__main__":
+    main()

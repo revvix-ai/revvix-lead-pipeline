@@ -1,43 +1,30 @@
 # Revvix outreach scripts (pilot)
 
-Words in {curly brackets} come from pilot.csv or from you. Replace them before sending.
+## Generate an opportunity-based draft
 
-## First email
+From the project folder with the virtual environment active, run `python outreach.py list` to see the [48 business opportunities](outreach_signals.md#business-opportunities-for-healthcare-outreach). Use `python outreach.py scan https://clinic.example` with the real URL to get evidence candidates for eight opportunities. Review the cited instructions and any external intake, booking, or referral routes before choosing what to mention.
 
-Subject: Quick question about {Clinic name}
+For example, after verifying that a referral page asks providers to fax a referral and call to confirm it arrived, generate a draft for opportunity 7:
 
-Hi {Owner first name},
+```sh
+python outreach.py draft 7 --clinic "Example Clinic" --observation "Your referral page asks providers to call after faxing a referral."
+```
 
-I was looking at the {Clinic name} website and noticed {observation}.
+For an internal workflow such as authorization renewals, leave out the observation to start with a discovery question:
 
-I run Revvix, a small software studio. We build simple tools that help {who refers} reach a clinic without phone tag, like online intake and referral request forms.
+```sh
+python outreach.py draft 18 --clinic "Example Clinic"
+```
 
-Would it be all right if I sent you two or three ideas for {Clinic name}? No call needed, and if it is not useful I will not follow up.
+The [playbook](outreach_signals.md) includes example wording for all 48 opportunities. Copy an **If verified** example into `--observation` after adapting it to the clinic. Use **Ask** examples for discovery when you have no verified detail.
 
-If you would rather not hear from me, just reply "no" and I will take you off my list.
+Both commands print an email and a short message with a question and an offer tailored to the opportunity. Review the wording and fill in the signature. If a clinic already has a working solution, choose another opportunity or skip the lead. The numbers refer to the new catalog. For instance, referral receipt is now **7** and **12** now covers missed visits.
 
-{Your name}
-Revvix
-{Revvix postal address}
+## Write the first email by hand
 
-### {observation}: pick ONE that matches the signals column, after checking it yourself
+Use the same structure as a generated draft. Open with one verified observation if you have one. Ask how the clinic handles that workflow today, then offer to share an idea tied to the opportunity. Include your name, Revvix, your postal address, and a way to opt out.
 
-| Signal in pilot.csv | Sentence to use | Check first |
-|---|---|---|
-| no online booking or intake path detected on homepage | I could not find a way for a new family to start intake or request an appointment from your homepage | Click every menu item. If there is an intake page, use another signal |
-| no form on homepage | there is no contact or referral form on the homepage, so new families have to call or email | Scroll the whole homepage |
-| no mobile viewport tag | the site is hard to read on a phone | Open it on your phone |
-| footer says copyright {year} | the footer on your site still says {year} | Look at the footer |
-| site not on https | browsers show your site as "Not secure" | Open it in Chrome |
-
-### {who refers}
-
-| Lead type | Text |
-|---|---|
-| ABA | families and pediatricians |
-| Speech | families and pediatricians |
-| Therapy OT | families and pediatricians |
-| Home Health | hospitals and doctors' offices |
+Replace the placeholders in the follow-up and phone scripts with details from your pilot tracker.
 
 ## One follow up (only if no reply after 4 or 5 days, same thread)
 

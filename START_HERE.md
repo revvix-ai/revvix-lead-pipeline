@@ -43,6 +43,20 @@ Importing creates a copy. Edits in Sheets do not sync to the project folder. To 
 4. **Log the outcome.** Enter `contacted_on` when you actually send or call. Use `reached`, `replied`, `interested`, and `notes` as you learn more. Record opt-outs in `opted_out` and stop contacting those leads. The scripts include one follow-up for an unanswered email.
 5. **Compare results.** After working through a batch, review replies by group and channel. Read the notes for actual intake problems before deciding which group to research next.
 
+## Turn a business opportunity into a message
+
+Open a clinic from your pilot. From the project folder, use these commands while reviewing its website.
+
+1. Run `venv/bin/python outreach.py list` to see the [48 business opportunities](docs/outreach_signals.md).
+2. Optionally run `venv/bin/python outreach.py scan "https://clinic.example"`, replacing the example URL with the clinic’s website. The scanner looks for evidence for eight opportunities across the homepage and up to five linked pages. Verify each candidate in context and open any relevant external routes by hand.
+3. Pick one opportunity. If the clinic tells providers to call after faxing a referral, choose opportunity 7 and describe what you saw.
+
+```sh
+venv/bin/python outreach.py draft 7 --clinic "Example Clinic" --observation "Your referral page asks providers to call after faxing a referral."
+```
+
+The script adds a discovery question and an offer suited to the opportunity. Omit `--observation` for an internal workflow you want to ask about. If the clinic already handles the workflow well, look for another opportunity. Review the draft, replace the signature placeholders, and log any outreach you send in your tracker.
+
 ## Running the project
 
 Open this project folder in VS Code, then choose **Terminal → New Terminal**. The repository already has a `venv` folder. In a new terminal on this Mac, activate it with:

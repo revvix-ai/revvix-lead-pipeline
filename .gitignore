@@ -17,6 +17,7 @@ venv.bak/
 !.env.example
 
 # Pipeline generated backup and snapshot files
+.revvix/
 *_backup.csv
 *_before_*.csv
 

@@ -46,7 +46,7 @@ def domain_of(url):
     return host
 
 
-def fetch_npi(taxonomy_name, state, city=None):
+def fetch_npi(taxonomy_name, state, city=None, *, strict=False):
     records = []
 
     for skip in range(0, 1200, 200):
@@ -66,10 +66,14 @@ def fetch_npi(taxonomy_name, state, city=None):
             resp.raise_for_status()
             data = resp.json()
         except Exception as e:
+            if strict:
+                raise
             print(f"   NPI request failed: {e}")
             break
 
         if "Errors" in data:
+            if strict:
+                raise ValueError(f"Registry error: {data['Errors']}")
             print(f"   Registry error: {data['Errors']}")
             break
 
