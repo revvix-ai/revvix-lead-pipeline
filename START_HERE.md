@@ -1,5 +1,7 @@
 # Returning to the Revvix lead project
 
+For the browser workflow, open the [Revvix user guide](docs/USER_GUIDE.md). It covers mailbox setup, lead research, outreach, follow-ups, and what each code module does.
+
 **Start with [pilot.csv](pilot.csv) and the [outreach scripts](docs/outreach_scripts.md).** The research has already produced a list you can work through. You can start reviewing clinics today without running any Python.
 
 ## What this project does
