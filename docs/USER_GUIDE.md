@@ -45,7 +45,7 @@ Research happens in **two passes**, with your website confirmation in between.
 
 ### Pass 2 — Find the email and check the workflow
 
-1. Once the site is confirmed, click **Run research** on the organization. For several confirmed sites, use **Campaigns → Research a batch → Find contacts and evidence on confirmed sites**.
+1. Once the site is confirmed, click **Run research** on the organization. The record stays open and **Opportunity evidence** shows the job’s progress. Use **View background jobs** for the full list. For several confirmed sites, use **Campaigns → Research a batch → Find contacts and evidence on confirmed sites**.
 2. On the organization record, check the suggested **Email to use**. Click **Open email source** where available and confirm that the address is appropriate. Click **Save contact** to use it in drafts.
 3. Under **Opportunity evidence**, read the excerpt and click **Open evidence**. Follow any relevant external form or booking link. If the workflow already works well, choose another angle.
 

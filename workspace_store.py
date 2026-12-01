@@ -6,6 +6,7 @@ import ipaddress
 import json
 import socket
 import sqlite3
+from dataclasses import dataclass
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -88,6 +89,36 @@ def research(row):
     status = "Research ready for review" if report["pages"] else "Website research failed"
     return {"contact_candidate": {key: candidate[key] for key in EMAIL_COLUMNS},
             "report": report, "research_status": status}
+
+
+@dataclass(frozen=True)
+class Page:
+    number: int
+    size: int
+    total: int
+
+    @classmethod
+    def of(cls, total, requested, size):
+        last = max(1, (total + size - 1) // size)
+        return cls(min(max(1, requested), last), size, total)
+
+    @property
+    def last(self):
+        return max(1, (self.total + self.size - 1) // self.size)
+
+    @property
+    def offset(self):
+        return (self.number - 1) * self.size
+
+    @property
+    def end(self):
+        return min(self.offset + self.size, self.total)
+
+
+def sql_page(db, count_sql, select_sql, requested, size):
+    db.execute("BEGIN")
+    page = Page.of(db.execute(count_sql).fetchone()[0], requested, size)
+    return db.execute(select_sql + " LIMIT ? OFFSET ?", (page.size, page.offset)).fetchall(), page
 
 
 class Store:
@@ -239,6 +270,14 @@ class Store:
     def enqueue(self, kind, items, campaign=""):
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            items = list(items)
+            if kind == "Research":
+                active = {json.loads(row[0]) for row in db.execute(
+                    "SELECT payload FROM job WHERE kind='Research' AND state IN ('Queued','Running')"
+                )}
+                items = [item for item in dict.fromkeys(items) if item not in active]
+            if not items:
+                return 0
             batch = db.execute("SELECT COALESCE(MAX(batch),0)+1 FROM job").fetchone()[0]
             campaign_id = self.campaign_id(db, campaign)
             db.executemany("INSERT INTO job(kind,payload,batch,campaign_id) VALUES(?,?,?,?)",
@@ -246,12 +285,16 @@ class Store:
             if campaign_id and kind == "Research":
                 db.executemany("INSERT OR IGNORE INTO campaign_member VALUES(?,?)",
                                [(item, campaign_id) for item in items])
+            return len(items)
 
-    def jobs(self):
+    def jobs(self, page=1):
         with self.connection() as db:
-            return db.execute("""SELECT job.*,campaign.name AS campaign_name FROM job
-                                 LEFT JOIN campaign ON campaign.id=job.campaign_id
-                                 ORDER BY job.id DESC LIMIT 100""").fetchall()
+            return sql_page(db, "SELECT COUNT(*) FROM job",
+                            """SELECT job.*,campaign.name AS campaign_name,
+                                      lead.id AS lead_id,json_extract(lead.data,'$.name') AS organization_name FROM job
+                               LEFT JOIN campaign ON campaign.id=job.campaign_id
+                               LEFT JOIN lead ON job.kind='Research' AND lead.id=CAST(job.payload AS INTEGER)
+                               ORDER BY job.id DESC""", page, 20)
 
     def run_job(self):
         with self.connection() as db:

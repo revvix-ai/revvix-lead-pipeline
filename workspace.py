@@ -9,12 +9,12 @@ import threading
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import outreach
 import workspace_backup as backup
 from config import ICPS
-from workspace_store import Store, public_url, yes
+from workspace_store import Page, Store, public_url, yes
 from workspace_mail import Outbox
 
 ROOT = Path(__file__).resolve().parent
@@ -29,6 +29,57 @@ NAV = {
     "analytics": "Analytics",
     "settings": "Settings",
 }
+PAGING_KEYS = ("page", "outbox_page", "inbox_page", "jobs_page", "campaign_page")
+
+
+def page_number(query, key):
+    value = query.get(key, "")
+    return int(value) if value.isascii() and value.isdecimal() and len(value) <= 9 else 1
+
+
+def view_url(section, query, anchor="", **updates):
+    keys = (*PAGING_KEYS, "id", "q", "specialty", "campaign", "email", "return_id")
+    params = {key: query[key] for key in keys if query.get(key)}
+    params.update(updates)
+    return h("/?" + urlencode({"view": section, **params}) + (f"#{anchor}" if anchor else ""))
+
+
+def pagination(section, query, page, key, label, anchor):
+    if not page.total:
+        return ""
+    summary = f"Showing {page.offset + 1:,}–{page.end:,} of {page.total:,}"
+    if page.last == 1:
+        return f'<p class="page-summary">{summary}</p>'
+    def link_to(number, text, aria_label):
+        href = view_url(section, query, anchor, **{key: number})
+        return f'<a href="{href}" aria-label="{aria_label}">{text}</a>'
+
+    buttons = [link_to(page.number - 1, "Previous", f"Previous {label} page")] if page.number > 1 else []
+    numbers = sorted({1, page.last, *range(max(1, page.number - 1), min(page.last, page.number + 1) + 1)})
+    previous = 0
+    for number in numbers:
+        if number - previous > 1:
+            buttons.append('<span aria-hidden="true">…</span>')
+        if number == page.number:
+            buttons.append(f'<span aria-current="page" aria-label="Page {number}">{number}</span>')
+        else:
+            buttons.append(link_to(number, number, f"{label} page {number}"))
+        previous = number
+    if page.number < page.last:
+        buttons.append(link_to(page.number + 1, "Next", f"Next {label} page"))
+    return (f'<nav class="pager" aria-label="{label} pagination"><span class="page-summary">{summary}</span>'
+            f'<div class="page-buttons">{"".join(buttons)}</div></nav>')
+
+
+def scroll_region(label, key, content, extra=""):
+    return (f'<div class="scroll-region {extra}" data-scroll="{key}" tabindex="0" role="region" '
+            f'aria-label="{label}">{content}</div>')
+
+
+class FieldError(ValueError):
+    def __init__(self, field, message):
+        super().__init__(message)
+        self.field = field
 
 
 def h(value):
@@ -60,14 +111,14 @@ def select(label, name, options, current=""):
     return f'<label>{h(label)}<select name="{name}">{items}</select></label>'
 
 
-def form(action, fields, label, lead_id="", secondary=False, confirm=""):
+def form(action, fields, label, lead_id="", secondary=False, confirm="", disabled=False):
     style = ' class="secondary"' if secondary else ""
     confirmation = f' data-confirm="{h(confirm)}"' if confirm else ""
     return (
         f'<form method="post"{confirmation}><input type="hidden" name="token" value="{TOKEN}">'
         f'<input type="hidden" name="action" value="{action}">'
         f'<input type="hidden" name="id" value="{lead_id}">{fields}'
-        f"<button{style}>{h(label)}</button></form>"
+        f"<button{style}{' disabled' if disabled else ''}>{h(label)}</button></form>"
     )
 
 
@@ -83,7 +134,7 @@ def status(row):
     return row.get("research_status") or ("Pilot" if row.get("pilot") else "Unreviewed")
 
 
-def status_badge(state):
+def status_badge(state, label=None):
     tone = {
         "Running": "working",
         "Sending": "working",
@@ -98,11 +149,16 @@ def status_badge(state):
         "Accepted": "success",
         "Approved": "success",
         "Contacted": "success",
+        "Website confirmed": "success",
+        "Contact saved": "success",
+        "Draft saved": "success",
+        "Draft approved": "success",
+        "Outcome saved": "success",
     }.get(state, "neutral")
     spinner = (
         '<span class="spinner" aria-hidden="true"></span>' if tone == "working" else ""
     )
-    return f'<span class="badge badge-{tone}" data-state="{h(state)}">{spinner}{h(state)}</span>'
+    return f'<span class="badge badge-{tone}" data-state="{h(state)}">{spinner}{h(label or state)}</span>'
 
 
 def eligible(row, mode):
@@ -113,25 +169,24 @@ def eligible(row, mode):
     return True
 
 
+def in_review(row):
+    return bool(not yes(row.get("opted_out")) and not row.get("contacted_on") and (
+        row.get("pilot") or row.get("proposed_website") or row.get("website_verified") or row.get("draft_body")
+    ))
+
+
+def saved_email(row):
+    return (row.get("email") or "").strip()
+
+
 def list_page(section, rows, query, selected=None, members=None):
     search, specialty = query.get("q", ""), query.get("specialty", "")
-    page = max(1, int(query.get("page", "1")))
+    email_filter = query.get("email", "")
     campaign = query.get("campaign", "")
     if campaign:
         rows = [(i, r) for i, r in rows if (members or {}).get(i, "") == campaign]
     if section == "review":
-        rows = [
-            (i, r)
-            for i, r in rows
-            if not yes(r.get("opted_out"))
-            and not r.get("contacted_on")
-            and (
-                r.get("pilot")
-                or r.get("proposed_website")
-                or r.get("website_verified")
-                or r.get("draft_body")
-            )
-        ]
+        rows = [(i, r) for i, r in rows if in_review(r)]
     elif section == "outreach":
         rows = [
             (i, r)
@@ -145,6 +200,7 @@ def list_page(section, rows, query, selected=None, members=None):
         (i, r)
         for i, r in rows
         if (not specialty or r.get("icp") == specialty)
+        and (email_filter not in {"with", "without"} or bool(saved_email(r)) == (email_filter == "with"))
         and (
             not search
             or search.casefold()
@@ -154,35 +210,38 @@ def list_page(section, rows, query, selected=None, members=None):
         )
     ]
     scope = (
-        f'<p>Campaign · {h(campaign)} · <a href="/?view={section}">Clear campaign</a></p>'
+        f'<p>Campaign · {h(campaign)} · <a href="{view_url(section, query, campaign="", page=1)}">Clear campaign</a></p>'
         if campaign
         else ""
     )
     filters = (
         f'{scope}<form method="get" class="filters"><input type="hidden" name="view" value="{section}">'
         f'<input type="hidden" name="campaign" value="{h(campaign)}">'
+        + "".join(f'<input type="hidden" name="{key}" value="{h(query[key])}">'
+                  for key in ("outbox_page", "inbox_page") if query.get(key))
+        +
         f'{field("Search", "q", search)}{select("Specialty", "specialty", [("", "All specialties"), *((k, k) for k in ICPS)], specialty)}'
+        f'{select("Email address", "email", [("", "All organizations"), ("with", "With email"), ("without", "Without email")], email_filter)}'
         '<button class="secondary">Filter</button></form>'
     )
-    base = f"/?view={section}&amp;q={quote(search)}&amp;specialty={quote(specialty)}&amp;campaign={quote(campaign)}"
-    start = (page - 1) * 30
+    page = Page.of(len(rows), page_number(query, "page"), 30)
     items = []
-    for lead_id, row in rows[start : start + 30]:
+    for lead_id, row in rows[page.offset : page.end]:
         state = status(row)
         active = ' class="active" aria-current="true"' if selected == lead_id else ""
         location = ", ".join(filter(None, (row.get("city"), row.get("state"))))
+        metadata = " · ".join(filter(None, (row.get("icp"), location, "Email available" if saved_email(row) else "")))
         items.append(
-            f'<a{active} href="{base}&amp;page={page}&amp;id={lead_id}">'
-            f'<strong>{h(row["name"])}</strong><small>{h(row.get("icp"))} · {h(location)}</small>'
+            f'<a{active} href="{view_url(section, query, "organization-detail", page=page.number, id=lead_id)}">'
+            f'<strong>{h(row["name"])}</strong><small>{h(metadata)}</small>'
             f"{status_badge(state)}</a>"
         )
-    pages = f'<a href="{base}&amp;page={page - 1}">Previous</a>' if page > 1 else ""
-    if start + 30 < len(rows):
-        pages += f'<a href="{base}&amp;page={page + 1}">Next</a>'
+    pages = pagination(section, query, page, "page", "Organizations", "organization-list")
+    queue = scroll_region("Organization results", "organizations",
+                          "".join(items) or "<p>No organizations match these filters.</p>", "queue-items")
     return (
-        f'<section class="queue"><h2 data-live="organization-count">{len(rows):,} organizations</h2>{filters}'
-        f'<div data-live="organizations"><div class="queue-items">{"".join(items) or "<p>No organizations match these filters.</p>"}</div>'
-        f'<div class="pager">{pages}</div></div></section>'
+        f'<section class="queue" id="organization-list"><h2 data-live="organization-count">{len(rows):,} organizations</h2>{filters}'
+        f'<div data-live="organizations">{queue}{pages}</div></section>'
     )
 
 
@@ -191,6 +250,25 @@ def details(lead_id, row, outbox=None):
     proposed = row.get("proposed_website", "")
     contact = row.get("contact_candidate") or {}
     report = row.get("report") or {}
+    job, delivery = outbox.organization_progress(lead_id) if outbox else (None, None)
+    research_state = job["state"] if job else ""
+    research_active = research_state in {"Queued", "Running"}
+    research_labels = {"Queued": "Research queued", "Running": "Running research",
+                       "Done": "Research complete", "Failed": "Research failed"}
+    research_detail = row.get("research_status")
+    if research_state == "Failed":
+        research_detail = job["detail"]
+    elif research_active:
+        research_detail = "Results will appear here when ready."
+    elif report.get("pages") and not report.get("evidence"):
+        research_detail = "No matching opportunity evidence found."
+    contact_saved = row.get("contact_saved")
+    contact_state = ("Contact saved" if contact_saved else
+                     "Contact available" if row.get("email") or row.get("contact_form_url") else "Contact not saved")
+    draft_state = ("Draft approved" if row.get("approval") else
+                   "Draft saved" if row.get("draft_body") else "No draft yet")
+    delivery_state = f"<p>Latest email · {status_badge(delivery[0])}</p>" if delivery else ""
+    outcome_state = f'<p>{status_badge("Outcome saved")}</p>' if row.get("outcome_saved") else ""
     evidence = "".join(
         f'<article class="evidence"><strong>{item["number"]:02d} · {h(OPPORTUNITIES[item["number"]])}</strong>'
         f'<blockquote>{h(item["excerpt"])}</blockquote>{link(item["url"], "Open evidence")}</article>'
@@ -199,7 +277,7 @@ def details(lead_id, row, outbox=None):
     routes = "".join(f"<li>{link(url)}</li>" for url in report.get("routes", []))
     errors = "".join(f"<li>{h(error)}</li>" for error in report.get("errors", []))
     website_label = (
-        "Confirmed website" if row.get("website_verified") else "Website to check"
+        "Website confirmed" if row.get("website_verified") else "Website to check"
     )
     site_fields = field("Website URL", "website", site or proposed, "url")
     site_help = h(row.get("website_title")) if proposed else ""
@@ -214,43 +292,50 @@ def details(lead_id, row, outbox=None):
         if v
     )
     website_box = (
-        f"<h2>Website and contact</h2><p>{h(identity)}</p><p>{website_label} · "
+        f"<h2>Website and contact</h2><p>{h(identity)}</p><p>{status_badge(website_label)} "
         f'{link(site or proposed) or "No match yet"}</p><p>{site_help}</p>'
-        + form("website", site_fields, "Confirm website", lead_id)
+        + form("website", site_fields, "Update website" if row.get("website_verified") else "Confirm website", lead_id)
         + (
             form("reject_website", "", "Reject candidate", lead_id, True)
             if proposed
             else ""
         )
-        + form("research", "", "Run research", lead_id, True)
+        + form("research", "", "Run research", lead_id, True, disabled=research_active)
+    )
+    displayed_contact = row if contact_saved else {**row, **{key: value for key, value in contact.items() if value}}
+    suggested_email = contact.get("email", "")
+    contact_note = (
+        f'<p>New email candidate · {h(suggested_email)} {link(contact.get("email_found_on"), "Open candidate source")}</p>'
+        if contact_saved and suggested_email and suggested_email != row.get("email") else ""
     )
     contact_fields = (
         field(
-            "Email to use", "email", contact.get("email") or row.get("email"), "email"
+            "Email to use", "email", displayed_contact.get("email"), "email"
         )
         + field(
             "Email source URL",
             "email_found_on",
-            (
-                contact.get("email_found_on")
-                if contact.get("email")
-                else row.get("email_found_on")
-            ),
+            (contact.get("email_found_on") if not contact_saved and suggested_email
+             else row.get("email_found_on")),
             "url",
         )
         + field(
             "Contact form URL",
             "contact_form_url",
-            contact.get("contact_form_url") or row.get("contact_form_url"),
+            displayed_contact.get("contact_form_url"),
             "url",
         )
     )
     research = (
-        f'<section class="panel">{website_box}<hr><p>{h(contact.get("email_status") or row.get("email_status"))} '
-        f'{link(contact.get("email_found_on") or row.get("email_found_on"), "Open email source")}</p>'
-        f'{form("contact", contact_fields, "Save contact", lead_id)}'
-        f'<hr><h2>Opportunity evidence</h2><p>{h(row.get("research_status"))}</p>'
-        f'{evidence or "<p>No matching public evidence recorded. You can choose an opportunity for discovery.</p>"}'
+        f'<section class="panel" id="research-panel">{website_box}<hr><p>{status_badge(contact_state)}</p>'
+        f'<p>{h(contact.get("email_status") or row.get("email_status"))} '
+        f'{link(contact.get("email_found_on") if not contact_saved and suggested_email else row.get("email_found_on"), "Open email source")}</p>{contact_note}'
+        f'{form("contact", contact_fields, "Update contact" if contact_saved else "Save contact", lead_id)}'
+        '<hr><h2>Opportunity evidence</h2>'
+        f'<div data-live="research-status"><p role="status">{status_badge(research_state, research_labels.get(research_state)) if research_state else ""} '
+        f'{h(research_detail)}</p></div>'
+        f'<p><a data-research-jobs href="/?view=campaigns&amp;return_id={lead_id}#background-jobs">View background jobs</a></p>'
+        f'{evidence or ("" if research_active else "<p>You can choose an opportunity for discovery.</p>")}'
         f"<ul>{routes}</ul><ul>{errors}</ul></section>"
     )
     draft_fields = select(
@@ -314,14 +399,21 @@ def details(lead_id, row, outbox=None):
         confirm="Replace the current saved draft?" if row.get("draft_body") else "",
     )
     return (
-        f'<div class="detail" data-live="organization"><header>{status_badge(status(row))}<h2>{h(row["name"])}</h2>'
+        f'<div class="detail" id="organization-detail" data-live="organization" data-lead-id="{lead_id}"><header id="organization-heading">{status_badge(status(row))}<h2>{h(row["name"])}</h2>'
         f'<p>{h(row.get("icp"))} · {h(row.get("city"))}</p></header>{research}'
-        f'<section class="panel"><h2>Draft</h2>{generate}'
-        f'{form("draft", editor, "Save draft", lead_id, True)}'
+        f'<section class="panel" id="draft-panel"><h2>Draft</h2><p>{status_badge(draft_state)}</p>{generate}'
+        f'<div id="draft-editor" role="region" aria-label="Email draft" tabindex="-1">{form("draft", editor, "Save draft", lead_id, True)}</div>'
         f'{send}<p>{h(row.get("draft_short"))}</p></section>'
-        f'<section class="panel"><h2>Outreach history</h2>{form("track", tracked, "Save outcome", lead_id)}</section>'
+        f'<section class="panel"><h2>Outreach history</h2>{delivery_state}{outcome_state}'
+        f'{form("track", tracked, "Save outcome", lead_id)}</section>'
         f'{conversation_panel(outbox, lead_id) if outbox else ""}</div>'
     )
+
+
+def organization_pane(store, outbox, selected, row=None):
+    record = (details(selected, row or store.read(selected), outbox) if selected else
+              '<section class="empty"><h2>Choose an organization</h2><p>Review its website, evidence, draft, and outreach history here.</p></section>')
+    return f'<div id="organization-pane">{record}</div>'
 
 
 def conversation_panel(outbox, lead_id):
@@ -363,7 +455,19 @@ def conversation_panel(outbox, lead_id):
     return f'<section class="panel"><h2>Email conversations</h2>{"".join(threads) or "<p>Conversations appear after an email is accepted by your mail server.</p>"}</section>'
 
 
-def campaigns(store):
+def job_target(job):
+    if job["kind"] == "Research":
+        if job["lead_id"] is None:
+            return "Organization unavailable"
+        return (f'<a href="/?view=leads&amp;id={job["lead_id"]}#organization-detail">'
+                f'{h(job["organization_name"] or "Open organization")}</a>')
+    specialty, state, city = json.loads(job["payload"])
+    location = f"{city}, {state}" if city else state
+    return h(f"{specialty} · {location}")
+
+
+def campaigns(store, query=None):
+    query = query or {}
     types = [(name, name) for name in ICPS]
     name = '<label>Campaign name (optional)<input name="campaign" list="campaign-names" maxlength="100"></label>'
     known = "".join(
@@ -388,20 +492,24 @@ def campaigns(store):
         )
         + field("Batch size (1–25)", "limit", "25", "number")
     )
+    jobs, page = store.jobs(page_number(query, "jobs_page"))
     items = "".join(
         f'<tr><td>{job["batch"]}</td><td>{h(job["campaign_name"] or "Unassigned")}</td>'
-        f'<td>{h(job["kind"])}</td><td>{status_badge(job["state"])}</td>'
+        f'<td>{h(job["kind"])}</td><td>{job_target(job)}</td><td>{status_badge(job["state"])}</td>'
         f'<td>{h(job["detail"])}</td><td>'
         f'{form("retry", "", "Retry", job["id"], True) if job["state"] == "Failed" else ""}</td></tr>'
-        for job in store.jobs()
+        for job in jobs
     )
+    table = ("<table><thead><tr><th>Batch</th><th>Campaign</th><th>Work</th><th>Target</th><th>Status</th><th>Result</th><th>Action</th></tr></thead>"
+             f"<tbody>{items}</tbody></table>")
+    results = scroll_region("Background jobs", "jobs", table, "table-scroll") if jobs else (
+        "<p>No jobs yet. Queue a registry search or research batch above.</p>")
+    pages = pagination("campaigns", query, page, "jobs_page", "Background jobs", "background-jobs")
     return (
         f'<datalist id="campaign-names">{known}</datalist>'
         f'<div class="cards"><section class="panel"><h2>Collect organizations</h2>{form("collect", registry, "Search NPI Registry")}</section>'
         f'<section class="panel"><h2>Research a batch</h2>{form("batch", batch, "Queue research")}</section></div>'
-        f'<section class="panel" data-live="jobs"><h2>Background jobs</h2>'
-        f"<table><thead><tr><th>Batch</th><th>Campaign</th><th>Work</th><th>Status</th><th>Result</th><th></th></tr></thead>"
-        f'<tbody>{items or "<tr><td colspan=6>No jobs yet. Queue a registry search or research batch above.</td></tr>"}</tbody></table></section>'
+        f'<section class="panel" id="background-jobs" data-live="jobs"><h2>Background jobs</h2>{results}{pages}</section>'
     )
 
 
@@ -559,10 +667,12 @@ def backup_panel(store):
     )
 
 
-def outbox_panel(outbox):
+def outbox_panel(outbox, query=None):
+    query = query or {}
     messages = []
     _, fresh, sync_message = outbox.inbox.status(outbox.account())
-    for item in outbox.history():
+    history, page = outbox.history(page_number(query, "outbox_page"))
+    for item in history:
         cancel = (
             form("cancel_mail", "", "Cancel", item["id"], True)
             if item["state"] in {"Queued", "Deferred"}
@@ -582,24 +692,28 @@ def outbox_panel(outbox):
             f'<br><small>{h(item["message_id"])}</small></td><td>{cancel}</td></tr>'
         )
     content = (
-        (
+        scroll_region("Outbox messages", "outbox", (
             f"<table><thead><tr><th>Type</th><th>To</th><th>Subject</th><th>Delivery</th><th>Action</th></tr>"
             f'</thead><tbody>{"".join(messages)}</tbody></table>'
-        )
+        ), "table-scroll")
         if messages
         else "<p>No messages queued yet.</p>"
     )
+    inbox_items, inbox_page = outbox.recent_replies(page_number(query, "inbox_page"))
     replies = "".join(
-        f'<li><a href="/?view=outreach&amp;id={item["lead_id"]}">{h(item["subject"] or item["recipient"])}</a> '
+        f'<li><a href="{view_url("outreach", query, "organization-detail", id=item["lead_id"])}">{h(item["subject"] or item["recipient"])}</a> '
         f'· {h(item["kind"])} · {h(item["sender"])}</li>'
-        for item in outbox.recent_replies()
+        for item in inbox_items
     )
+    outbox_pages = pagination("outreach", query, page, "outbox_page", "Outbox", "outbox")
+    inbox_pages = pagination("outreach", query, inbox_page, "inbox_page", "Inbox activity", "inbox-activity")
+    inbox = (scroll_region("Inbox activity messages", "inbox", f"<ul>{replies}</ul>")
+             if replies else "<p>No matched inbox activity yet.</p>")
     return (
-        '<section class="panel" data-live="outbox"><h2>Outbox</h2>'
+        '<section class="panel" id="outbox" data-live="outbox"><h2>Outbox</h2>'
         '<p><a href="/?view=settings">Mailbox settings</a></p>'
-        f"<p>{h(sync_message)}</p>"
-        f"{content}<h2>Recent inbox activity</h2>"
-        f'{f"<ul>{replies}</ul>" if replies else "<p>No matched inbox activity yet.</p>"}</section>'
+        f"<p>{h(sync_message)}</p>{content}{outbox_pages}</section>"
+        f'<section class="panel" id="inbox-activity" data-live="inbox"><h2>Recent inbox activity</h2>{inbox}{inbox_pages}</section>'
     )
 
 
@@ -644,12 +758,14 @@ def mutate_mail(outbox, data):
     return "outreach", "Email queued. Refresh the outbox to see the delivery result."
 
 
-def analytics(rows, store=None):
+def analytics(rows, store=None, query=None):
     values = [row for _, row in rows]
+    emails = [address.casefold() for row in values if (address := saved_email(row))]
     measures = {
         "Organizations": len(values),
         "Confirmed websites": sum(bool(row.get("website_verified")) for row in values),
-        "Email addresses": sum(bool(row.get("email")) for row in values),
+        "Unique email addresses": len(set(emails)),
+        "Organizations with email": len(emails),
         "Contacted": sum(bool(row.get("contacted_on")) for row in values),
         "Replies": sum(yes(row.get("replied")) for row in values),
         "Interested": sum(yes(row.get("interested")) for row in values),
@@ -668,22 +784,28 @@ def analytics(rows, store=None):
         replies = sum(yes(row.get("replied")) for row in group)
         rate = f"{replies / len(group):.0%}" if group else "—"
         breakdown += f"<tr><td>{h(specialty)}</td><td>{len(group)}</td><td>{replies}</td><td>{rate}</td></tr>"
+    table = (
+        "<table><thead><tr><th>Specialty</th><th>Contacted</th><th>Replies</th><th>Reply rate</th></tr></thead>"
+        f"<tbody>{breakdown}</tbody></table>"
+    )
     return (
         f'<div class="metrics">{cards}</div><section class="panel"><h2>Results by specialty</h2>'
-        f"<table><thead><tr><th>Specialty</th><th>Contacted</th><th>Replies</th><th>Reply rate</th></tr></thead>"
-        f"<tbody>{breakdown}</tbody></table></section>"
-        + (campaign_report(store, rows) if store else "")
+        + scroll_region("Results by specialty", "specialties", table, "table-scroll") + "</section>"
+        + (campaign_report(store, rows, query or {}) if store else "")
     )
 
 
-def campaign_report(store, rows):
+def campaign_report(store, rows, query=None):
+    query = query or {}
     members = store.campaign_members()
     groups = {name: [] for name in store.campaign_names()}
     unassigned = []
     for lead_id, row in rows:
         groups.get(members.get(lead_id), unassigned).append(row)
     lines = []
-    for name, leads in [*groups.items(), (None, unassigned)]:
+    items = [*groups.items(), (None, unassigned)]
+    page = Page.of(len(items), page_number(query, "campaign_page"), 20)
+    for name, leads in items[page.offset : page.end]:
         label = (
             f'<a href="/?view=leads&amp;campaign={quote(name)}">{h(name)}</a>'
             if name
@@ -695,7 +817,7 @@ def campaign_report(store, rows):
         counts = (
             len(leads),
             sum(bool(lead.get("website_verified")) for lead in leads),
-            sum(bool(lead.get("email")) for lead in leads),
+            sum(bool(saved_email(lead)) for lead in leads),
             len(contacted),
             replied,
             sum(yes(lead.get("interested")) for lead in contacted),
@@ -704,12 +826,18 @@ def campaign_report(store, rows):
         lines.append(
             f'<tr><th scope="row">{label}</th>{"".join(f"<td>{count}</td>" for count in counts)}</tr>'
         )
-    return (
-        '<section class="panel"><h2>Results by campaign</h2>'
-        "<p>An organization counts toward its first named campaign. Reply rate uses contacted organizations.</p>"
-        "<table><thead><tr><th>Campaign</th><th>Organizations</th><th>Confirmed sites</th><th>Emails</th>"
+    table = (
+        "<table><thead><tr><th>Campaign</th><th>Organizations</th><th>Confirmed sites</th><th>With email</th>"
         "<th>Contacted</th><th>Replies</th><th>Interested</th><th>Reply rate</th></tr></thead>"
-        f'<tbody>{"".join(lines)}</tbody></table></section>'
+        f'<tbody>{"".join(lines)}</tbody></table>'
+    )
+    pages = pagination("analytics", query, page, "campaign_page", "Campaign results", "campaign-results")
+    return (
+        '<section class="panel" id="campaign-results"><h2>Results by campaign</h2>'
+        "<p>With email counts organization records. Multiple organizations can share one email address. "
+        "An organization counts toward its first named campaign. Reply rate uses contacted organizations.</p>"
+        + scroll_region("Results by campaign", "campaigns", table, "table-scroll")
+        + pages + "</section>"
     )
 
 
@@ -728,7 +856,8 @@ def render(section, body, notice, error=False):
     return (
         f'<!doctype html><html lang="en"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        f'<title>{NAV[section]} · Revvix</title><link rel="stylesheet" href="/workspace.css">'
+        f'<title>{NAV[section]} · Revvix</title><link rel="icon" href="/favicon.png" type="image/png" sizes="128x128">'
+        '<link rel="stylesheet" href="/workspace.css">'
         '<script src="/workspace.js" defer></script><body>'
         '<a class="skip-link" href="#main">Skip to content</a>'
         '<aside class="sidebar"><a class="brand" href="/">Revvix<span>Outreach workspace</span></a>'
@@ -738,7 +867,10 @@ def render(section, body, notice, error=False):
         '<button class="secondary" type="button" id="refresh-now">Refresh now</button>'
         '<button class="secondary" type="button" id="refresh-toggle" aria-pressed="false">Pause auto-refresh</button></div>'
         '<p class="sr-only" id="live-announcement" role="status"></p>'
-        f"{body}</main></body></html>"
+        f'<div id="page-content">{body}</div></main><dialog id="action-confirm" aria-labelledby="confirm-title" aria-describedby="confirm-message">'
+        '<h2 id="confirm-title">Confirm action</h2><p id="confirm-message"></p>'
+        '<form method="dialog"><button class="secondary" value="cancel" autofocus>Cancel</button>'
+        '<button value="continue">Continue</button></form></dialog></body></html>'
     )
 
 
@@ -748,19 +880,22 @@ def mutate(store, data):
     if action in {"collect", "batch", "retry"}:
         if action == "collect":
             specialty, region = data["specialty"], data["state"].upper()
-            if specialty not in ICPS or not re.fullmatch(r"[A-Z]{2}", region):
-                raise ValueError("Choose a specialty and a two-letter state code.")
+            if specialty not in ICPS:
+                raise FieldError("specialty", "Choose a valid specialty.")
+            if not re.fullmatch(r"[A-Z]{2}", region):
+                raise FieldError("state", "Enter a two-letter state code, such as TX.")
             store.enqueue(
                 "Registry",
                 [(specialty, region, data.get("city", ""))],
                 data.get("campaign", ""),
             )
         elif action == "batch":
-            limit = int(data["limit"])
-            if not 1 <= limit <= 25 or data["mode"] not in {"missing", "verified"}:
-                raise ValueError(
-                    "Choose a research target and a batch size between 1 and 25."
-                )
+            raw_limit = data["limit"]
+            if not re.fullmatch(r"(?:[1-9]|1[0-9]|2[0-5])", raw_limit):
+                raise FieldError("limit", "Enter a batch size between 1 and 25.")
+            limit = int(raw_limit)
+            if data["mode"] not in {"missing", "verified"}:
+                raise FieldError("mode", "Choose a research target.")
             with store.connection() as db:
                 attempted = {
                     json.loads(r[0]): r[1]
@@ -783,8 +918,8 @@ def mutate(store, data):
                     or (data["mode"] == "verified" and not row.get("report"))
                 )
             ]
-            store.enqueue("Research", queue[:limit], campaign)
-            return "campaigns", f"Queued {len(queue[:limit])} organizations."
+            count = store.enqueue("Research", queue[:limit], campaign)
+            return "campaigns", f"Queued {count} organizations."
         else:
             with store.connection() as db:
                 db.execute(
@@ -805,20 +940,22 @@ def mutate(store, data):
         )
     if action == "research":
         store.read(lead_id)
-        store.enqueue("Research", [lead_id])
-        return "campaigns", "Research queued."
+        count = store.enqueue("Research", [lead_id])
+        return f"review&id={lead_id}", "Research queued." if count else "Research is already queued or running."
 
+    notice = "Saved."
     with store.connection() as db:
         db.execute("BEGIN IMMEDIATE")
         row = store.read(lead_id, db)
         if action == "website":
             website = data.get("website", "")
             if not public_url(website):
-                raise ValueError("Enter a full HTTP or HTTPS website URL.")
+                raise FieldError("website", "Enter a full HTTP or HTTPS website URL.")
             if website != row.get("website"):
                 row.update(
                     report={},
                     contact_candidate={},
+                    contact_saved=False,
                     approval={},
                     email="",
                     email_status="",
@@ -831,6 +968,7 @@ def mutate(store, data):
                 proposed_website="",
                 research_status="Website confirmed",
             )
+            notice = "Website confirmed."
         elif action == "reject_website":
             proposed = row.get("proposed_website")
             if proposed:
@@ -843,16 +981,15 @@ def mutate(store, data):
         elif action == "contact":
             for key in ("email_found_on", "contact_form_url"):
                 if data.get(key) and not public_url(data[key]):
-                    raise ValueError(
-                        "Contact source links must be full HTTP or HTTPS URLs."
-                    )
+                    raise FieldError(key, "Enter a full HTTP or HTTPS URL.")
             row.update(
                 {
                     key: data.get(key, "")
                     for key in ("email", "email_found_on", "contact_form_url")
                 }
             )
-            row.update(contact_candidate={}, approval={})
+            row.update(contact_candidate={}, approval={}, contact_saved=True)
+            notice = "Contact saved."
         elif action == "generate":
             number = (
                 "none" if data["opportunity"] == "none" else int(data["opportunity"])
@@ -877,15 +1014,15 @@ def mutate(store, data):
                 draft_recipient=row.get("email", ""),
                 approval={},
             )
+            notice = "Draft generated."
         elif action == "draft":
             recipient = data.get("recipient", "").strip()
             subject, body = data.get("subject", ""), data.get("body", "")
             approval = {}
             if yes(data.get("approve")):
-                if not all((recipient, subject, body)):
-                    raise ValueError(
-                        "An approved draft needs a recipient, subject, and body."
-                    )
+                for name, value in (("recipient", recipient), ("subject", subject), ("body", body)):
+                    if not value.strip():
+                        raise FieldError(name, f"Enter the {name} before approving.")
                 if yes(row.get("opted_out")):
                     raise ValueError("This organization has opted out.")
                 for saved in db.execute("SELECT data FROM lead"):
@@ -902,6 +1039,7 @@ def mutate(store, data):
                 draft_body=body,
                 approval=approval,
             )
+            notice = "Draft approved." if approval else "Draft saved."
         elif action == "track":
             previous_opt_out = yes(row.get("opted_out"))
             row.update(
@@ -920,6 +1058,8 @@ def mutate(store, data):
             )
             if previous_opt_out or yes(row["opted_out"]):
                 row.update(opted_out="Yes", approval={})
+            row["outcome_saved"] = True
+            notice = "Outreach outcome saved."
         else:
             raise ValueError("Unknown action.")
         store.write(db, lead_id, row)
@@ -931,7 +1071,7 @@ def mutate(store, data):
                 json.dumps({k: v for k, v in data.items() if k != "token"}),
             ),
         )
-    return f"review&id={lead_id}", "Saved."
+    return f"review&id={lead_id}", notice
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -953,7 +1093,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+            "default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         )
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
@@ -969,6 +1109,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.local_request():
             return
         url = urlsplit(self.path)
+        if url.path == "/favicon.png":
+            return self.send_content((ROOT / "favicon.png").read_bytes(), "image/png")
         if url.path == "/workspace.css":
             return self.send_content(
                 (ROOT / "workspace.css").read_text(), "text/css; charset=utf-8"
@@ -1010,28 +1152,35 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(404)
         notice = query.get("notice", "")
         try:
+            if query.get("fragment") == "organization" and section in {"review", "leads", "outreach"}:
+                selected = int(query["id"]) if "id" in query else None
+                return self.send_content(organization_pane(self.store, self.server.outbox, selected))
             if section == "campaigns":
-                body = campaigns(self.store)
+                body = campaigns(self.store, query)
+                return_id = query.get("return_id", "")
+                if return_id.isdecimal():
+                    body = (f'<p><a data-research-return href="/?view=leads&amp;id={int(return_id)}">'
+                            'Back to organization</a></p>' + body)
             elif section == "settings":
                 body = settings_page(self.store, self.server.outbox)
             else:
                 rows = self.store.rows()
                 if section == "analytics":
-                    body = analytics(rows, self.store)
+                    body = analytics(rows, self.store, query)
                 else:
                     selected = int(query["id"]) if "id" in query else None
+                    selected_row = dict(rows).get(selected)
+                    if section == "review" and query.get("resume") and not in_review(selected_row or {}):
+                        selected = None
+                        notice = "Your previous organization is no longer in Review Queue."
                     members = (
                         self.store.campaign_members() if query.get("campaign") else None
                     )
                     queue = list_page(section, rows, query, selected, members)
-                    record = (
-                        details(selected, self.store.read(selected), self.server.outbox)
-                        if selected
-                        else '<section class="empty"><h2>Choose an organization</h2><p>Review its website, evidence, draft, and outreach history here.</p></section>'
-                    )
-                    body = f'<div class="split">{queue}{record}</div>'
+                    pane = organization_pane(self.store, self.server.outbox, selected, selected_row)
+                    body = f'<div class="split">{queue}{pane}</div>'
                     if section == "outreach":
-                        body = outbox_panel(self.server.outbox) + body
+                        body = outbox_panel(self.server.outbox, query) + body
         except ValueError as error:
             return self.send_content(
                 render(section, "", str(error), error=True), code=400
@@ -1093,8 +1242,11 @@ class Handler(BaseHTTPRequestHandler):
                 target, notice = mutate(self.store, data)
         except (ValueError, KeyError) as error:
             if interactive:
+                payload = {"error": str(error)}
+                if isinstance(error, FieldError):
+                    payload["field"] = error.field
                 return self.send_content(
-                    json.dumps({"error": str(error)}), "application/json", code=400
+                    json.dumps(payload), "application/json", code=400
                 )
             return self.send_content(
                 render(

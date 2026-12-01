@@ -10,7 +10,7 @@ from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from threading import Lock
 
-from workspace_store import yes
+from workspace_store import sql_page, yes
 from workspace_inbox import Inbox
 
 
@@ -146,12 +146,20 @@ class Outbox:
                         VALUES(?,?,?,?,?,?,?)""",
                        (lead_id, kind, json.dumps(account), recipient, subject, body, identifier))
 
-    def history(self):
+    def history(self, page=1):
         with self.store.connection() as db:
-            return db.execute("""SELECT * FROM outbound ORDER BY
+            return sql_page(db, "SELECT COUNT(*) FROM outbound", """SELECT * FROM outbound ORDER BY
                               CASE WHEN kind='Follow-up' AND state IN ('Queued','Deferred') THEN 0 ELSE 1 END,
                               CASE WHEN kind='Follow-up' AND state IN ('Queued','Deferred') THEN due_at END,
-                              id DESC LIMIT 100""").fetchall()
+                              id DESC""", page, 20)
+
+    def organization_progress(self, lead_id):
+        with self.store.connection() as db:
+            research = db.execute("""SELECT state,detail FROM job WHERE kind='Research' AND payload=?
+                                     ORDER BY id DESC LIMIT 1""", (str(lead_id),)).fetchone()
+            delivery = db.execute("""SELECT state FROM outbound WHERE lead_id=?
+                                     ORDER BY id DESC LIMIT 1""", (lead_id,)).fetchone()
+        return research, delivery
 
     def health(self):
         with self.lock, self.store.connection() as db:
@@ -167,11 +175,12 @@ class Outbox:
         return {"account": account, "unlocked": unlocked, "paused": paused, "test": test, "last": last,
                 "inbox_fresh": fresh, "inbox_detail": detail, "inbox_last_success": self.inbox.last_success()}
 
-    def recent_replies(self):
+    def recent_replies(self, page=1):
         with self.store.connection() as db:
-            return db.execute("""SELECT event.*, original.lead_id, original.recipient
+            return sql_page(db, "SELECT COUNT(*) FROM inbox_event JOIN outbound ON outbound.id=inbox_event.original_id",
+                            """SELECT event.*, original.lead_id, original.recipient
                               FROM inbox_event AS event JOIN outbound AS original ON original.id=event.original_id
-                              ORDER BY event.id DESC LIMIT 20""").fetchall()
+                              ORDER BY event.id DESC""", page, 15)
 
     def conversation(self, lead_id):
         with self.store.connection() as db:
