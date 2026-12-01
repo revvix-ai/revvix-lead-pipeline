@@ -55,7 +55,7 @@ Open a clinic from your pilot. From the project folder, use these commands while
 venv/bin/python outreach.py draft 7 --clinic "Example Clinic" --observation "Your referral page asks providers to call after faxing a referral."
 ```
 
-The script adds a discovery question and an offer suited to the opportunity. Omit `--observation` for an internal workflow you want to ask about. If the clinic already handles the workflow well, look for another opportunity. Review the draft, replace the signature placeholders, and log any outreach you send in your tracker.
+With a verified observation, the draft describes a problem that could follow from what you saw and asks if the clinic would like a specific example or mockup. Leave out `--observation` to ask one discovery question about the workflow. If the clinic already handles the workflow well, look for another opportunity. Review the draft, replace the signature placeholders, and log any outreach you send in your tracker.
 
 ## Running the project
 

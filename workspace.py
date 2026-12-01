@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 import outreach
 from config import ICPS
 from workspace_store import Store, public_url, yes
+from workspace_mail import Outbox
 
 ROOT = Path(__file__).resolve().parent
 TOKEN = secrets.token_urlsafe(32)
@@ -105,7 +106,7 @@ def list_page(section, rows, query, selected=None):
             f'<div class="pager">{pages}</div></section>')
 
 
-def details(lead_id, row):
+def details(lead_id, row, outbox=None):
     site = row.get("website", "")
     proposed = row.get("proposed_website", "")
     contact = row.get("contact_candidate") or {}
@@ -149,6 +150,17 @@ def details(lead_id, row):
               + area("Email body", "body", row.get("draft_body"), 10))
     if row.get("draft_body"):
         editor += '<label class="check"><input type="checkbox" name="approve" value="yes"> Approve this draft</label>'
+    send = ""
+    approved = row.get("approval")
+    account = outbox.account() if outbox else {}
+    if approved and account and not row.get("contacted_on") and not yes(row.get("opted_out")):
+        send_fields = (
+            f'<input type="hidden" name="sender" value="{h(account["sender"])}">'
+            f'<input type="hidden" name="approved" value="{h(json.dumps(approved, sort_keys=True))}">'
+            f'<p>From <strong>{h(account["sender"])}</strong> to <strong>{h(approved["recipient"])}</strong></p>'
+            f'<p>Approved subject · {h(approved["subject"])}</p>'
+        )
+        send = form("send_mail", send_fields, "Queue approved email", lead_id)
     tracked = (select("Channel", "channel", [(v, v.title()) for v in ("email", "phone", "form")], row.get("channel"))
                + field("Contacted on", "contacted_on", row.get("contacted_on"))
                + area("Notes", "notes", row.get("notes")))
@@ -159,7 +171,7 @@ def details(lead_id, row):
             f'<p>{h(row.get("icp"))} · {h(row.get("city"))}</p></header>{research}'
             f'<section class="panel"><h2>Draft</h2>{form("generate", draft_fields, "Generate draft", lead_id)}'
             f'{form("draft", editor, "Save draft", lead_id, True)}'
-            f'<p>{h(row.get("draft_short"))}</p></section>'
+            f'{send}<p>{h(row.get("draft_short"))}</p></section>'
             f'<section class="panel"><h2>Outreach history</h2>{form("track", tracked, "Save outcome", lead_id)}</section></div>')
 
 
@@ -184,17 +196,84 @@ def campaigns(store):
             f'<tbody>{items}</tbody></table></section>')
 
 
-def settings_page(store):
+def mailbox_settings(outbox):
+    account = outbox.account()
+    with outbox.store.connection() as db:
+        paused = outbox.paused(db)
+        tested = bool(account) and outbox.tested(db, account)
+    connection = ("Unlocked for this session" if outbox.ready() else
+                  "Locked · enter your password again" if account else "No mailbox configured")
+    fields = (
+        field("SMTP hostname", "smtp_host", account.get("host"))
+        + select("Encryption", "smtp_port", [("465", "TLS · 465"), ("587", "STARTTLS · 587")],
+                 account.get("port", 465))
+        + field("Sender email", "smtp_sender", account.get("sender"), "email")
+        + field("SMTP username", "smtp_user", account.get("username"))
+        + field("SMTP password or app password", "smtp_password", kind="password")
+    )
+    controls = ""
+    if account:
+        controls = (form("test_mail", "", "Send test to my address", secondary=True)
+                    + form("resume_mail" if paused else "pause_mail", "",
+                           "Resume outreach sending" if paused else "Pause outreach sending", secondary=True)
+                    + form("disconnect_mail", "", "Disconnect and cancel queued mail", secondary=True))
+    return (f'<section class="panel"><h2>SMTP mailbox</h2><p>{connection}</p>'
+            f'<p>Test {"accepted" if tested else "pending"} · Outreach {"paused" if paused else "enabled"}</p>'
+            '<p>Use the SMTP settings from your provider. The password is held in memory for this session.</p>'
+            f'{form("configure_mail", fields, "Save and unlock mailbox")}{controls}'
+            '<a href="/?view=outreach">View the outbox</a></section>')
+
+
+def settings_page(store, outbox=None):
     settings = store.settings()
     identity = (field("Sender name", "sender", settings.get("sender"))
                 + field("Postal address", "address", settings.get("address")))
     import_fields = (select("File type", "type", [("leads", "Master leads"), ("pilot", "Pilot / outreach tracker")])
                      + area("Paste CSV, including the header row", "csv", rows=7))
     return (f'<div class="cards"><section class="panel"><h2>Sender identity</h2>{form("settings", identity, "Save settings")}'
-            '<p>Used in generated drafts. Mailbox connections are a later increment.</p></section>'
+            '<p>Used in generated drafts.</p></section>'
             f'<section class="panel"><h2>Import or export</h2>{form("import", import_fields, "Merge CSV")}'
             '<p>Imports fill gaps and retain existing edits. Opt-outs from pilot files are applied immediately.</p>'
-            '<a href="/export">Export organizations and outreach</a></section></div>')
+            '<a href="/export">Export organizations and outreach</a></section></div>'
+            + (mailbox_settings(outbox) if outbox else ""))
+
+
+def outbox_panel(outbox):
+    messages = []
+    for item in outbox.history():
+        cancel = form("cancel_mail", "", "Cancel", item["id"], True) if item["state"] == "Queued" else ""
+        messages.append(
+            f'<tr><td>{h(item["kind"])}</td><td>{h(item["recipient"])}</td><td>{h(item["subject"])}</td>'
+            f'<td><strong>{h(item["state"])}</strong><br>{h(item["detail"])}'
+            f'<br><small>{h(item["message_id"])}</small></td><td>{cancel}</td></tr>'
+        )
+    content = (f'<table><thead><tr><th>Type</th><th>To</th><th>Subject</th><th>Delivery</th><th>Action</th></tr>'
+               f'</thead><tbody>{"".join(messages)}</tbody></table>') if messages else '<p>No messages queued yet.</p>'
+    return ('<section class="panel"><h2>Outbox</h2>'
+            '<p><a href="/?view=outreach">Refresh delivery status</a> · <a href="/?view=settings">Mailbox settings</a></p>'
+            f'{content}</section>')
+
+
+def mutate_mail(outbox, data):
+    action = data["action"]
+    if action == "configure_mail":
+        outbox.configure(data)
+        return "settings", "Mailbox unlocked for this session."
+    if action == "disconnect_mail":
+        outbox.disconnect()
+        return "settings", "Mailbox disconnected. Queued mail was cancelled."
+    if action in {"pause_mail", "resume_mail"}:
+        paused = action == "pause_mail"
+        outbox.store.save_settings({"mail_paused": "yes" if paused else "no"})
+        return "settings", "Outreach sending paused." if paused else "Outreach sending enabled."
+    if action == "cancel_mail":
+        outbox.cancel(int(data["id"]))
+        return "outreach", "Cancellation requested for queued mail."
+    if action == "test_mail":
+        outbox.queue()
+    else:
+        outbox.queue(int(data["id"]), data.get("sender", ""), data.get("approved", ""))
+    return "outreach", "Email queued. Refresh the outbox to see the delivery result."
 
 
 def analytics(rows):
@@ -305,7 +384,7 @@ def mutate(store, data):
             row.update(opportunity=number, observation=observation, draft_subject=subject,
                        draft_body=body, draft_short=short, draft_recipient=row.get("email", ""), approval={})
         elif action == "draft":
-            recipient = data.get("recipient", "")
+            recipient = data.get("recipient", "").strip()
             subject, body = data.get("subject", ""), data.get("body", "")
             approval = {}
             if yes(data.get("approve")):
@@ -381,7 +460,7 @@ class Handler(BaseHTTPRequestHandler):
             if section == "campaigns":
                 body = campaigns(self.store)
             elif section == "settings":
-                body = settings_page(self.store)
+                body = settings_page(self.store, self.server.outbox)
             else:
                 rows = self.store.rows()
                 if section == "analytics":
@@ -389,9 +468,11 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     selected = int(query["id"]) if "id" in query else None
                     queue = list_page(section, rows, query, selected)
-                    record = (details(selected, self.store.read(selected)) if selected else
+                    record = (details(selected, self.store.read(selected), self.server.outbox) if selected else
                               '<section class="empty"><h2>Choose an organization</h2><p>Review its website, evidence, draft, and outreach history here.</p></section>')
                     body = f'<div class="split">{queue}{record}</div>'
+                    if section == "outreach":
+                        body = outbox_panel(self.server.outbox) + body
         except ValueError as error:
             return self.send_content(render(section, "", str(error)), code=400)
         self.send_content(render(section, body, notice))
@@ -407,7 +488,11 @@ class Handler(BaseHTTPRequestHandler):
                     parse_qs(self.rfile.read(size).decode(), keep_blank_values=True).items()}
             if not secrets.compare_digest(data.get("token", ""), TOKEN):
                 return self.send_error(403)
-            target, notice = mutate(self.store, data)
+            if data.get("action") in {"configure_mail", "disconnect_mail", "pause_mail", "resume_mail",
+                                      "cancel_mail", "test_mail", "send_mail"}:
+                target, notice = mutate_mail(self.server.outbox, data)
+            else:
+                target, notice = mutate(self.store, data)
         except (ValueError, KeyError) as error:
             return self.send_content(render("review", '<p><a href="/">Return to review</a></p>', str(error)), code=400)
         self.send_response(303)
@@ -428,6 +513,8 @@ def main():
                     store.import_text(path.read_text(encoding="utf-8"), pilot)
             store.save_settings({"initialized": "yes"})
         server.store = store
+        outbox = server.outbox = Outbox(store)
+        outbox.setup()
         stop = threading.Event()
 
         def worker():
@@ -436,6 +523,13 @@ def main():
                     stop.wait(1)
 
         threading.Thread(target=worker, daemon=True).start()
+
+        def mail_worker():
+            while not stop.is_set():
+                if not outbox.run_once():
+                    stop.wait(1)
+
+        threading.Thread(target=mail_worker, daemon=True).start()
         print(f"Revvix workspace: http://127.0.0.1:{PORT}", flush=True)
         try:
             server.serve_forever()

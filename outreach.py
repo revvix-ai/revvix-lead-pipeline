@@ -8,126 +8,344 @@ from bs4 import BeautifulSoup
 import requests
 
 PLAYBOOK = Path(__file__).resolve().parent / "docs" / "outreach_signals.md"
-DRAFTS = {
-    1: ("How does your team follow up when a new patient calls after hours?", "set up a missed-call queue or a voice agent that routes routine inquiries"),
-    2: ("Which questions take up the most time at your front desk?", "build a clinic-approved FAQ or chatbot for routine questions"),
-    3: ("How does your team get new inquiries to the right service or location?", "build a guided inquiry form with routing by service and location"),
-    4: ("How does your team keep track of who owns a new inquiry across phone, email, and web?", "set up a shared inquiry queue with owners and reminders"),
-    5: ("Which parts of collecting and processing intake paperwork take the most staff time?", "move intake packets and signatures into a digital workflow"),
-    6: ("Which missing documents or signatures most often hold up intake?", "set up a checklist and reminders for incomplete intake packets"),
-    7: ("How does your team confirm to referring offices that a referral arrived?", "set up receipt confirmations and a queue for incoming referrals"),
-    8: ("How do referring offices get updates once your team has received a referral?", "set up status updates for referrers and a queue for pending referrals"),
-    9: ("How does your team help new families figure out whether a program is a fit?", "build a guided screener using your rules for age, location, and program eligibility"),
-    10: ("How many back-and-forth contacts does it usually take to schedule a first visit?", "simplify first-visit booking or organize scheduling callbacks"),
-    11: ("How does your team handle changes to recurring appointments?", "build a request flow for appointment changes that fits your scheduling rules"),
-    12: ("When does your team usually learn someone can’t make a visit?", "set up visit reminders and make unconfirmed appointments visible to staff"),
-    13: ("How do you find a family on the waitlist when a slot opens?", "set up waitlist matching and time-limited offers for open slots"),
-    14: ("How do you see which clinicians or locations have room for new patients?", "build a dashboard for demand, availability, and new case assignments"),
-    15: ("How does your team reassign a home-health visit when a clinician becomes unavailable?", "build a coverage board with alerts for unassigned visits"),
-    16: ("What do families most often arrive without at the first visit?", "set up visit-specific preparation checklists and reminders"),
-    17: ("Which insurance verification steps tend to hold up scheduling?", "organize benefits verification with a staff queue for cases that need review"),
-    18: ("How does your team keep track of authorizations that are due for renewal?", "build an authorization tracker with deadlines and reminders"),
-    19: ("What does your team have to do after a family asks for a self-pay estimate?", "streamline estimate requests and staff approvals"),
-    20: ("How does your team handle payment follow-up when a balance is still open?", "set up payment links and reminders through your existing provider"),
-    21: ("How do billers know which visits are ready to bill and which still need work?", "build a billing readiness queue for visits waiting on documentation or corrections"),
-    22: ("How does your team assign denied claims and track their deadlines?", "build a denial worklist with owners, deadlines, and escalation reminders"),
-    23: ("How do you track payer enrollment and credential renewals for providers?", "set up an onboarding checklist and renewal tracker"),
-    24: ("Can your team see where new inquiries stall before an evaluation is booked?", "build an intake dashboard that shows where requests are waiting"),
+# Discovery question, subject, typical friction, possible improvement, and next step.
+OUTREACH_COPY = {
+
+    1: (
+        "How does your team follow up when a new patient calls after hours?",
+        "After-hours intake",
+        "When a family calls after closing, the next step depends on someone catching the message and knowing who should call back.",
+        "A shared callback list can give each new inquiry an owner before the phones get busy again.",
+        "a sample callback workflow",
+    ),
+    2: (
+        "When a family first contacts you about getting started, is there a question your front desk hears again and again?",
+        "Questions before the first visit",
+        "When the answer to a basic question takes a phone call, families have to wait and the front desk has another interruption.",
+        "A short online guide could answer common questions and point families to a person when they need one.",
+        "a mockup of that guide",
+    ),
+    3: (
+        "How does your team get new inquiries to the right service or location?",
+        "Getting inquiries to the right team",
+        "When several programs share an inbox, staff may have to read and forward an inquiry before anyone can act on it.",
+        "A request form could send each inquiry directly to the right service or location.",
+        "a sample routing flow",
+    ),
+    4: (
+        "How does your team keep track of who owns a new inquiry across phone, email, and web?",
+        "Following up on new inquiries",
+        "When inquiries come in by phone, email, and web, it can be hard to see who owes a family a reply.",
+        "A shared list with one owner per inquiry could make the next callback easy to spot.",
+        "a mockup of that list",
+    ),
+    5: (
+        "How does your team collect and review new-patient paperwork today?",
+        "New-patient paperwork",
+        "A packet that has to be printed and returned gives families an extra step before staff can review it.",
+        "A digital packet could gather the required forms and signatures in one place.",
+        "a sample digital intake flow",
+    ),
+    6: (
+        "When a family starts intake, are there any documents that tend to arrive later than the rest?",
+        "Completing intake packets",
+        "When forms and supporting documents arrive separately, someone has to match them up and check what’s still missing.",
+        "A checklist that shows what’s received and what’s outstanding could make those follow-ups more specific.",
+        "a sample document checklist",
+    ),
+    7: (
+        "How does your team confirm to referring offices that a referral arrived?",
+        "Confirming referral receipt",
+        "If a referring office has to call to confirm receipt, two teams spend time answering a question a receipt could settle.",
+        "An automatic acknowledgment could confirm that a referral arrived before anyone picks up the phone.",
+        "a sample referral confirmation",
+    ),
+    8: (
+        "How do referring offices get updates once your team has received a referral?",
+        "Keeping referrers updated",
+        "When a referring office can’t see what happened after sending a referral, a status update can turn into another call.",
+        "Short updates at intake, review, and scheduling could give the referring office a clear next step.",
+        "a sample set of referral updates",
+    ),
+    9: (
+        "How does your team help new families figure out whether a program is a fit?",
+        "Helping families find the right program",
+        "A family may call or fill out a form before finding out a program serves a different age group or location.",
+        "A few questions at the start could direct families to the right option and flag exceptions for staff.",
+        "a sample program screener",
+    ),
+    10: (
+        "How does your team arrange a first visit after a family asks to schedule?",
+        "Arranging the first appointment",
+        "When a first appointment takes a callback, a missed call can turn one scheduling task into several.",
+        "Collecting time preferences up front could give staff a useful starting point on the first callback.",
+        "a mockup of that request flow",
+    ),
+    11: (
+        "How does your team handle changes to recurring appointments?",
+        "Changing recurring appointments",
+        "A change to one visit can mean several messages to sort out the calendar and confirm what happens the following week.",
+        "A request flow could let families specify whether they’re changing one visit or the whole series.",
+        "a sample rescheduling flow",
+    ),
+    12: (
+        "When does your team usually learn someone can’t make a visit?",
+        "Knowing who can make a visit",
+        "When a family needs to cancel, finding out earlier gives staff more time to offer the slot to someone else.",
+        "A reminder that lets families confirm or request a change could surface those openings sooner.",
+        "a sample two-way reminder",
+    ),
+    13: (
+        "How do you find a family on the waitlist when a slot opens?",
+        "Filling gaps from the waitlist",
+        "When a slot opens, the useful question is who can take that exact time, service, and location.",
+        "A waitlist with those preferences could help staff offer a slot without calling down the whole list.",
+        "a sample waitlist workflow",
+    ),
+    14: (
+        "How do you see which clinicians or locations have room for new patients?",
+        "Finding room for new patients",
+        "A schedule can look open until someone checks whether the right clinician, service, and location line up.",
+        "A capacity view could show which openings your team can use for a new case.",
+        "a mockup of that view",
+    ),
+    15: (
+        "How does your team reassign a home-health visit when a clinician becomes unavailable?",
+        "Covering home-health visits",
+        "A clinician calling out can leave schedulers juggling who can cover, who needs to be notified, and what’s still unresolved.",
+        "A coverage board could show the unassigned visits and who’s handling each one.",
+        "a sample coverage board",
+    ),
+    16: (
+        "What do families most often arrive without at the first visit?",
+        "Preparing for the first visit",
+        "A family can arrive on time and still lose part of the visit if an important document is missing.",
+        "One appointment-specific checklist could give families a clear way to prepare before they leave home.",
+        "a sample first-visit checklist",
+    ),
+    17: (
+        "When a family has a coverage question, how does your team handle it before scheduling?",
+        "Checking insurance before scheduling",
+        "A family may be ready to book while the team is still waiting for the details needed to check coverage.",
+        "Gathering those details early could make it easier for staff to see which requests are ready to review.",
+        "a sample verification workflow",
+    ),
+    18: (
+        "How does your team keep track of authorizations that are due for renewal?",
+        "Tracking authorization renewals",
+        "A renewal deadline is easiest to act on before it puts an upcoming visit in doubt.",
+        "A shared renewal list could show upcoming deadlines, owners, and outstanding steps.",
+        "a mockup of a renewal tracker",
+    ),
+    19: (
+        "How does your team handle a request for a self-pay estimate?",
+        "Handling self-pay estimate requests",
+        "When someone asks what care will cost, they may be waiting on an estimate before deciding whether to book.",
+        "A simple request and approval flow could let staff see which estimates still need an answer.",
+        "a sample estimate workflow",
+    ),
+    20: (
+        "How does your team handle payment follow-up when a balance is still open?",
+        "Following up on balances",
+        "Payment follow-up gets harder when staff have to look up the balance, find the last reminder, and resend instructions by hand.",
+        "Payment links and a shared follow-up record could make the next action clear.",
+        "a sample payment reminder",
+    ),
+    21: (
+        "How do billers know which visits are ready to bill and which still need work?",
+        "Handing completed visits to billing",
+        "A visit can be complete on the calendar while billing is still waiting for a note or correction.",
+        "A readiness list could show which visits can move forward and who can unblock the rest.",
+        "a mockup of that list",
+    ),
+    22: (
+        "How does your team assign denied claims and track their deadlines?",
+        "Working denied claims",
+        "A denied claim is harder to resolve when the response deadline and the next action live in different places.",
+        "A worklist could put the deadline, owner, and reason together on each claim.",
+        "a sample denial worklist",
+    ),
+    23: (
+        "How do you track payer enrollment and credential renewals for providers?",
+        "Keeping provider onboarding on track",
+        "When enrollment steps and renewals sit in separate trackers, a missing item can surface just as someone expects a provider to start.",
+        "One checklist could make outstanding items and approaching renewal dates visible to staff.",
+        "a sample onboarding checklist",
+    ),
+    24: (
+        "Can your team see where new inquiries stall before an evaluation is booked?",
+        "Seeing where intake stalls",
+        "If an inquiry goes quiet before booking, it can be hard to tell whether the family is waiting on you or your team is waiting on them.",
+        "An intake view could show which stage each request reached and who has the next action.",
+        "a mockup of that intake view",
+    ),
     25: (
-        "Which appointments does your team most often have to rebook because the wrong visit type was selected?",
-        "build a booking flow that guides families to the right evaluation, follow-up, or ongoing visit",
+        "When someone books their first appointment, how does your team make sure they picked the right visit type?",
+        "Booking the right visit",
+        "When families choose the wrong type of visit, staff may need to change the appointment before it can go ahead.",
+        "A short first question could steer new and returning families to the right options.",
+        "a sample visit-selection flow",
     ),
     26: (
-        "What do schedulers still have to double-check before confirming a slot?",
-        "show availability that accounts for clinician, location, visit length, and room or equipment needs",
+        "What information does your team check to know whether a time can be booked?",
+        "Showing bookable times",
+        "An open calendar slot may still need a check for the clinician, room, or equipment.",
+        "Availability that includes those constraints could give staff and families times they can use.",
+        "a mockup of that availability view",
     ),
     27: (
         "How often can you fit in a first visit but struggle to find a regular time afterward?",
-        "check recurring availability before offering a first visit",
+        "Finding a regular therapy time",
+        "A first appointment can be easy to offer even when finding a regular slot afterward is harder.",
+        "Checking repeat availability early could help families choose a time they can keep.",
+        "a sample recurring-booking flow",
     ),
     28: (
         "When a child needs two services, how does your team coordinate visits to reduce the number of trips?",
-        "coordinate booking across disciplines so families can combine visits when possible",
+        "Coordinating speech and OT visits",
+        "When families arrange two services separately, they can end up making two trips where one might have worked.",
+        "A shared booking view could show nearby times for both services when schedules allow.",
+        "a mockup of a combined booking view",
     ),
     29: (
         "If one branch is full, can staff quickly see what another branch can offer that family?",
-        "show openings at other branches based on the service and the family’s travel preferences",
+        "Finding an opening at another branch",
+        "A family may be willing to travel to another branch if the alternative is waiting for their first choice.",
+        "Showing branch openings together could give staff a concrete alternative to offer.",
+        "a sample cross-location booking flow",
     ),
     30: (
         "How late can a cancellation come in and still realistically be filled?",
-        "offer newly cancelled slots to eligible families who opted into short-notice openings",
+        "Recovering late cancellations",
+        "A late cancellation can free a useful slot while someone on the waitlist is still hoping for a call.",
+        "A short-notice offer could reach families who can take that specific opening.",
+        "a sample short-notice offer",
     ),
     31: (
         "When a clinician calls out, how much time does your team spend rearranging visits?",
-        "give families replacement times that meet your team’s coverage rules",
+        "Rebooking when a clinician is out",
+        "When a clinician is out, staff can spend the morning finding options and contacting families one at a time.",
+        "A replacement workflow could show suitable times and track who has been offered one.",
+        "a sample replacement workflow",
     ),
     32: (
         "Can schedulers see whether adding a visit will create a long drive or put a later visit at risk?",
-        "group home-health visits geographically and flag impractical travel gaps for schedulers",
+        "Travel time between home visits",
+        "An opening can look workable on the calendar until the drive pushes the next visit late.",
+        "A scheduling view that flags travel gaps could help staff see those conflicts before confirming.",
+        "a mockup of that scheduling view",
     ),
     33: (
         "Can your team tell when a family starts intake and gets stuck before submitting?",
-        "let families save and resume intake and give staff a way to follow up when help is needed",
+        "Helping families finish intake",
+        "An interrupted intake form can leave a family unsure whether to start over or call for help.",
+        "A save-and-resume option could let them pick up where they left off and give staff a way to help.",
+        "a mockup of the resume flow",
     ),
     34: (
-        "Which paperwork do families end up chasing because another person has to complete it?",
-        "send separate document requests and reminders to caregivers, schools, or referring providers",
+        "How do you collect paperwork that a school or referring provider needs to complete?",
+        "Collecting paperwork from others",
+        "When a school or provider needs to fill in part of the packet, families can end up chasing a document they can’t complete themselves.",
+        "Separate requests could show each person what they owe and let staff see what’s still missing.",
+        "a sample document request flow",
     ),
     35: (
         "What happens when a parent contacts you and their pediatrician also sends a referral for the same child?",
-        "flag likely duplicates across calls, forms, and referrals for staff to review",
+        "Connecting duplicate inquiries",
+        "A family’s web inquiry and a provider’s referral can reach different staff even though they concern the same request.",
+        "A possible-match alert could help staff check whether the work is already in progress.",
+        "a mockup of a duplicate review queue",
     ),
     36: (
-        "What do you sometimes discover on the day of an appointment that forces you to delay it?",
-        "give staff a pre-visit checklist that flags missing documents, signatures, or reviews",
+        "How does your team check that a first appointment is ready to go ahead?",
+        "Checking which appointments are ready",
+        "Finding a missing signature or document on appointment day can cost the family a trip and staff a usable slot.",
+        "A readiness check ahead of the visit could surface what needs to be chased while there’s still time.",
+        "a sample readiness checklist",
     ),
     37: (
         "Once an evaluation is complete, who makes sure the next step actually gets scheduled?",
-        "track the next action, owner, and follow-up date after each evaluation",
+        "What happens after an evaluation",
+        "Once an evaluation ends, the next appointment can depend on whether someone owns the handoff.",
+        "A next-step list could show who’s following up and when the family should hear back.",
+        "a sample evaluation handoff",
     ),
     38: (
         "If a family doesn’t respond to the first call, how does the referral stay on someone’s radar?",
-        "track contact attempts and follow-up dates for referrals awaiting scheduling",
+        "Following up on referrals that go quiet",
+        "When a first scheduling call goes unanswered, a referral can drop out of view while a family is still waiting.",
+        "A queue with the last contact attempt and the next due date could make those referrals easier to pick back up.",
+        "a sample referral follow-up queue",
     ),
     39: (
         "If your intake coordinator is out, how does someone else know which requests need action today?",
-        "give open work backup owners and make overdue handoffs visible to staff",
+        "Handing off work when staff are away",
+        "If one person is off, an open request can sit until someone knows they’re supposed to pick it up.",
+        "A backup owner and due date could show the covering staff what needs attention that day.",
+        "a sample coverage handoff",
     ),
     40: (
         "What does your team do with inquiries you can’t take because of capacity, geography, or program fit?",
-        "give staff approved referral alternatives and a way to record how each inquiry was redirected",
+        "Giving families another option",
+        "A family that can’t start with one clinic may be left figuring out who to call next.",
+        "A short list of approved alternatives could give staff a clear next step to share.",
+        "a sample referral-out workflow",
     ),
     41: (
         "If a family replies that they can’t make it, who sees that reply and frees the slot?",
-        "turn failed reminders, rescheduling replies, and missing confirmations into staff tasks",
+        "When reminders get a reply",
+        "A reminder reply can arrive while the calendar still shows the appointment as confirmed.",
+        "Routing those replies to a staff task could help open up the slot while there’s time to use it.",
+        "a sample reminder-to-task flow",
     ),
     42: (
         "Do staff spend time figuring out who should receive a schedule change or intake reminder?",
-        "record staff-approved contacts and communication preferences for each family",
+        "Getting updates to the right caregiver",
+        "A schedule change loses its value if it reaches someone who isn’t coordinating that visit.",
+        "Recording the approved contact and their preferred channel could save staff from checking each time.",
+        "a mockup of those contact settings",
     ),
     43: (
         "How early does the scheduler know a renewal might affect a family’s upcoming appointments?",
-        "flag upcoming visits near renewal deadlines or visit limits for staff review",
+        "Seeing visits affected by authorization limits",
+        "If an authorization issue only becomes visible near the visit, staff and families may have little time to adjust.",
+        "A warning ahead of affected visits could give the team time to check the status and plan the next step.",
+        "a mockup of a scheduling alert",
     ),
     44: (
-        "When a family asks what care will cost, can you see which requests are still waiting for a response or decision?",
-        "track estimate requests through staff approval, delivery, and follow-up",
+        "After you share a self-pay estimate, how do you know whether a family wants to take the next step?",
+        "Following up after an estimate",
+        "Once an estimate goes out, it can be hard to see whether the family needs an answer or is still deciding.",
+        "A status and follow-up date could help staff pick the conversation back up at the right time.",
+        "a sample estimate follow-up flow",
     ),
     45: (
-        "Where do missed visits, schedule changes, or incomplete records create the most cleanup before billing?",
-        "flag mismatches between scheduled visits, completed visits, and billing records",
+        "When a visit is moved or missed, how does the change reach the billing team?",
+        "Reconciling visits before billing",
+        "A last-minute schedule change can leave the calendar, visit record, and billing record telling different stories.",
+        "An exception list could show staff what needs checking while the visit is still fresh.",
+        "a mockup of that exception list",
     ),
     46: (
         "Can you tell which missed calls became callbacks and which inquiries never reached the right person?",
-        "track call outcomes, callback completion, and routing to the right staff member",
+        "Seeing which missed calls got a callback",
+        "A call log can show who rang without showing whether someone actually followed up.",
+        "A callback record with an owner and outcome could make unresolved inquiries easier to spot.",
+        "a mockup of a callback view",
     ),
     47: (
-        "When a service has a waitlist and clinicians still have open hours, can you see what’s keeping those hours from being booked?",
-        "compare inquiries, waitlists, usable staff hours, and filled slots by service and location",
+        "How does your team compare which services families are waiting for with the hours you have available?",
+        "Matching staff hours to demand",
+        "A waitlist and open hours can exist at the same time when the openings don’t match the service or location people need.",
+        "Viewing demand alongside usable availability could show where adding or moving time would help.",
+        "a mockup of that capacity view",
     ),
     48: (
-        "Which information does your team still copy or re-enter between systems every week?",
-        "move information between forms, scheduling, and the practice system with a staff queue for exceptions",
+        "When someone books and completes intake, does your team need to move any details between systems by hand?",
+        "Connecting booking and intake tools",
+        "When the same details are needed in two tools, staff may have to check or enter them twice.",
+        "A structured handoff could carry the details across and leave exceptions for staff to review.",
+        "a sketch of that handoff",
     ),
 }
 
@@ -226,24 +444,29 @@ def scan(url, labels):
 
 
 def compose(number, clinic, observation="", sender="[Your name]", address="[Postal address]"):
-    question, offer = DRAFTS[number]
+    question, topic, friction, improvement, next_step = OUTREACH_COPY[number]
     observation = observation.strip()
-    opening = f"{observation}\n\n" if observation else ""
-    short_opening = f"{observation} " if observation else ""
-    pitch = f"If that’s an area you’re working on, Revvix could help {offer}."
-    subject = f"Quick question about {clinic}"
+    subject = topic
+    if observation:
+        if observation[-1] not in ".!?":
+            observation += "."
+        invitation = f"Would it help if I sent {next_step}?"
+        message = f"{observation}\n\n{friction}\n\n{improvement} {invitation}"
+        compact = f"{observation} {invitation}"
+    else:
+        message = compact = question
     body = (
-        f"Hi {clinic} team,\n\n{opening}{question}\n\n{pitch}\n\n"
+        f"Hi {clinic} team,\n\n{message}\n\n"
         f"If you’d prefer no follow-up, just let me know.\n\n{sender}\nRevvix\n{address}"
     )
-    short = f"Hi {clinic} team, {short_opening}{question} {pitch}"
+    short = f"Hi {clinic} team, {compact}"
     return subject, body, short
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     labels = catalog()
-    if labels.keys() != DRAFTS.keys():
+    if labels.keys() != OUTREACH_COPY.keys():
         parser.error("The playbook and draft templates have different opportunity numbers.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list")

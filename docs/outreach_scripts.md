@@ -18,11 +18,11 @@ python outreach.py draft 18 --clinic "Example Clinic"
 
 The [playbook](outreach_signals.md) includes example wording for all 48 opportunities. Copy an **If verified** example into `--observation` after adapting it to the clinic. Use **Ask** examples for discovery when you have no verified detail.
 
-Both commands print an email and a short message with a question and an offer tailored to the opportunity. Review the wording and fill in the signature. If a clinic already has a working solution, choose another opportunity or skip the lead. The numbers refer to the new catalog. For instance, referral receipt is now **7** and **12** now covers missed visits.
+Both commands print a subject, an email, and a short message. A draft with an observation connects it to a possible problem, gives the reader a concrete improvement to picture, and asks if they’d like a small example. A discovery draft asks one question about the clinic’s current workflow. Review the wording and fill in the signature. If you offer a mockup or example, be ready to send it if they say yes.
 
 ## Write the first email by hand
 
-Use the same structure as a generated draft. Open with one verified observation if you have one. Ask how the clinic handles that workflow today, then offer to share an idea tied to the opportunity. Include your name, Revvix, your postal address, and a way to opt out.
+With evidence, open with one verified observation, describe the friction a family or staff member might recognize, and offer one specific next step. For a discovery message, ask one question about the clinic’s current workflow. Include your name, Revvix, your postal address, and a way to opt out.
 
 Replace the placeholders in the follow-up and phone scripts with details from your pilot tracker.
 
